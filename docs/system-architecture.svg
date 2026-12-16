@@ -1,0 +1,250 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 875" width="1400" height="875" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <marker id="arrow-solid" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1E293B" />
+    </marker>
+    <marker id="arrow-dashed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#6D28D9" />
+    </marker>
+    <filter id="card-shadow" x="-3%" y="-3%" width="106%" height="108%">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#0F172A" flood-opacity="0.06" />
+    </filter>
+  </defs>
+
+  <!-- Clean White Paper Background -->
+  <rect x="0" y="0" width="1400" height="875" rx="14" fill="#FFFFFF" />
+
+  <!-- Title -->
+  <text x="700" y="46" text-anchor="middle" font-size="26" font-weight="800" fill="#0F172A" letter-spacing="-0.3">System Architecture — RForge (Router Forge)</text>
+
+  <!-- ==================== 1. USER (BLUE) ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="28" y="185" width="206" height="236" rx="14" fill="#F0F7FF" stroke="#3B82F6" stroke-width="1.6" />
+  </g>
+  <!-- User Icon -->
+  <circle cx="72" cy="224" r="9" fill="#2563EB" />
+  <path d="M56 247 C56 238, 88 238, 88 247 Z" fill="#2563EB" />
+  <text x="98" y="238" font-size="16" font-weight="700" fill="#1E3A8A">1. User</text>
+  <text x="48" y="264" font-size="12.5" font-weight="600" fill="#3B82F6">Teknisi UMKM / Juri</text>
+  <line x1="46" y1="278" x2="216" y2="278" stroke="#BFDBFE" stroke-width="1" />
+  <text x="48" y="306" font-size="13.5" fill="#1E293B">• Tulis brief / 3 preset</text>
+  <text x="48" y="336" font-size="13.5" fill="#1E293B">• Review diff &amp; HITL</text>
+  <text x="48" y="366" font-size="13.5" fill="#1E293B">• Revisi &amp; Approve</text>
+  <text x="48" y="396" font-size="13.5" fill="#1E293B">• Export BAST (PDF/MD)</text>
+
+  <!-- Arrows 1 <-> 2 -->
+  <line x1="234" y1="288" x2="279" y2="288" stroke="#1E293B" stroke-width="1.8" marker-end="url(#arrow-solid)" />
+  <line x1="281" y1="318" x2="236" y2="318" stroke="#1E293B" stroke-width="1.8" marker-end="url(#arrow-solid)" />
+
+  <!-- ==================== 2. FRONTEND (GREEN) ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="282" y="108" width="290" height="436" rx="14" fill="#F0FDF4" stroke="#22C55E" stroke-width="1.6" />
+  </g>
+  <!-- Next.js / React Icon -->
+  <circle cx="322" cy="144" r="15" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.5" />
+  <text x="322" y="149" text-anchor="middle" font-size="13" font-weight="800" fill="#15803D">UI</text>
+  <text x="348" y="142" font-size="16" font-weight="700" fill="#14532D">2. Next.js Frontend</text>
+  <text x="348" y="160" font-size="12.5" font-weight="500" fill="#15803D">Workspace 2-Panel (React + TS)</text>
+
+  <!-- 2a -->
+  <rect x="300" y="180" width="254" height="76" rx="10" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.3" />
+  <rect x="314" y="201" width="34" height="34" rx="8" fill="#DCFCE7" />
+  <path d="M323 212 H339 M323 218 H339 M323 224 H333" stroke="#15803D" stroke-width="2.2" stroke-linecap="round" />
+  <text x="360" y="213" font-size="13.5" font-weight="700" fill="#0F172A">Input Brief &amp; 3 Preset</text>
+  <text x="360" y="233" font-size="12" fill="#475569">Status Multi-Router &amp; Bootstrap</text>
+
+  <!-- 2b -->
+  <rect x="300" y="268" width="254" height="76" rx="10" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.3" />
+  <rect x="314" y="289" width="34" height="34" rx="8" fill="#DCFCE7" />
+  <path d="M322 311 L328 302 L334 307 L340 298" fill="none" stroke="#15803D" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+  <text x="360" y="301" font-size="13.5" font-weight="700" fill="#0F172A">Live Tool Log (SSE)</text>
+  <text x="360" y="321" font-size="12" fill="#475569">Progres Fase &amp; Klarifikasi</text>
+
+  <!-- 2c -->
+  <rect x="300" y="356" width="254" height="76" rx="10" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.3" />
+  <rect x="314" y="377" width="34" height="34" rx="8" fill="#DCFCE7" />
+  <path d="M324 394 L329 399 L339 388" fill="none" stroke="#15803D" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+  <text x="360" y="389" font-size="13.5" font-weight="700" fill="#0F172A">Plan &amp; Diff Review</text>
+  <text x="360" y="409" font-size="12" fill="#475569">HITL 2-Tier, Revisi &amp; Uji Fail</text>
+
+  <!-- 2d -->
+  <rect x="300" y="444" width="254" height="76" rx="10" fill="#FFFFFF" stroke="#86EFAC" stroke-width="1.3" />
+  <rect x="314" y="465" width="34" height="34" rx="8" fill="#DCFCE7" />
+  <rect x="323" y="473" width="16" height="18" rx="2" fill="none" stroke="#15803D" stroke-width="2" />
+  <path d="M327 479 H335 M327 484 H335" stroke="#15803D" stroke-width="1.8" stroke-linecap="round" />
+  <text x="360" y="477" font-size="13.5" font-weight="700" fill="#0F172A">Config Test &amp; BAST</text>
+  <text x="360" y="497" font-size="12" fill="#475569">Re-Test, Export MD &amp; Print PDF</text>
+
+  <!-- Arrows 2 <-> 3 -->
+  <line x1="572" y1="288" x2="617" y2="288" stroke="#1E293B" stroke-width="1.8" marker-end="url(#arrow-solid)" />
+  <line x1="619" y1="318" x2="574" y2="318" stroke="#1E293B" stroke-width="1.8" marker-end="url(#arrow-solid)" />
+
+  <!-- ==================== 3. BACKEND (AMBER / GOLD) ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="620" y="92" width="326" height="466" rx="14" fill="#FFFBEB" stroke="#EAB308" stroke-width="1.6" />
+  </g>
+  <!-- Backend Icon -->
+  <circle cx="658" cy="128" r="15" fill="#FEF3C7" stroke="#CA8A04" stroke-width="1.5" />
+  <text x="658" y="133" text-anchor="middle" font-size="12" font-weight="800" fill="#A16207">API</text>
+  <text x="684" y="126" font-size="16" font-weight="700" fill="#713F12">3. Next.js Server Backend</text>
+  <text x="684" y="144" font-size="12.5" font-weight="500" fill="#A16207">App Router · Deterministic Safety Core</text>
+
+  <!-- 3a -->
+  <rect x="638" y="160" width="290" height="54" rx="9" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.3" />
+  <circle cx="662" cy="187" r="12" fill="#FEF3C7" />
+  <text x="662" y="191" text-anchor="middle" font-size="11" font-weight="800" fill="#B45309">AI</text>
+  <text x="684" y="182" font-size="13.5" font-weight="700" fill="#0F172A">LlmGateway (Split 2-Call)</text>
+  <text x="684" y="201" font-size="11.8" fill="#475569">Call 1: Inspect (tools) → Call 2: Plan (Zod)</text>
+
+  <!-- 3b -->
+  <rect x="638" y="224" width="290" height="54" rx="9" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.3" />
+  <circle cx="662" cy="251" r="12" fill="#FEF3C7" />
+  <text x="662" y="255" text-anchor="middle" font-size="11" font-weight="800" fill="#B45309">CS</text>
+  <text x="684" y="246" font-size="13.5" font-weight="700" fill="#0F172A">Canonical State Reviser</text>
+  <text x="684" y="265" font-size="11.8" fill="#475569">Revisi berbasis state · Anti context-drift</text>
+
+  <!-- 3c -->
+  <rect x="638" y="288" width="290" height="54" rx="9" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.3" />
+  <circle cx="662" cy="315" r="12" fill="#FEF3C7" />
+  <text x="662" y="319" text-anchor="middle" font-size="11" font-weight="800" fill="#B45309">VL</text>
+  <text x="684" y="310" font-size="13.5" font-weight="700" fill="#0F172A">Deterministic Validator &amp; HITL</text>
+  <text x="684" y="329" font-size="11.8" fill="#475569">Anti-NAT conflict, guard lo/mgmt, 2nd confirm</text>
+
+  <!-- 3d -->
+  <rect x="638" y="352" width="290" height="54" rx="9" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.3" />
+  <circle cx="662" cy="379" r="12" fill="#FEF3C7" />
+  <text x="662" y="383" text-anchor="middle" font-size="11" font-weight="800" fill="#B45309">CP</text>
+  <text x="684" y="374" font-size="13.5" font-weight="700" fill="#0F172A">Compiler (8 Intents)</text>
+  <text x="684" y="393" font-size="11.8" fill="#475569">Policy firewall &amp; auto-skip WiFi di CHR</text>
+
+  <!-- 3e -->
+  <rect x="638" y="416" width="290" height="54" rx="9" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.3" />
+  <circle cx="662" cy="443" r="12" fill="#FEF3C7" />
+  <text x="662" y="447" text-anchor="middle" font-size="11" font-weight="800" fill="#B45309">EX</text>
+  <text x="684" y="438" font-size="13.5" font-weight="700" fill="#0F172A">Executor &amp; Ordered Rollback</text>
+  <text x="684" y="457" font-size="11.8" fill="#475569">Tag agent:&lt;id&gt;, snapshot &amp; reverse delete</text>
+
+  <!-- 3f -->
+  <rect x="638" y="480" width="290" height="54" rx="9" fill="#FFFFFF" stroke="#FCD34D" stroke-width="1.3" />
+  <circle cx="662" cy="507" r="12" fill="#FEF3C7" />
+  <text x="662" y="511" text-anchor="middle" font-size="11" font-weight="800" fill="#B45309">RC</text>
+  <text x="684" y="502" font-size="13.5" font-weight="700" fill="#0F172A">Verifier &amp; RouterClient</text>
+  <text x="684" y="521" font-size="11.8" fill="#475569">Allowlist, .proplist &amp; masking IP privasi</text>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="946" y1="303" x2="993" y2="303" stroke="#1E293B" stroke-width="1.8" marker-end="url(#arrow-solid)" />
+
+  <!-- ==================== 4. AI, DATA & ROUTER SERVICES (GREEN FRAME + ROSE CARDS) ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="996" y="76" width="376" height="504" rx="14" fill="#F0FDF4" stroke="#16A34A" stroke-width="1.6" />
+  </g>
+  <text x="1184" y="106" text-anchor="middle" font-size="16" font-weight="700" fill="#14532D">4. AI, Data &amp; Router Services</text>
+
+  <!-- 4.1 Gemini -->
+  <rect x="1014" y="122" width="340" height="138" rx="12" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.4" />
+  <circle cx="1048" cy="156" r="17" fill="#FFE4E6" stroke="#E11D48" stroke-width="1.4" />
+  <text x="1048" y="161" text-anchor="middle" font-size="12" font-weight="800" fill="#BE123C">LLM</text>
+  <text x="1076" y="152" font-size="14.5" font-weight="700" fill="#9F1239">4.1 Gemini API (@google/genai)</text>
+  <text x="1076" y="170" font-size="12" font-weight="600" fill="#BE123C">Model Flash Stabil (GEMINI_MODEL)</text>
+  <text x="1036" y="198" font-size="12.5" fill="#1E293B">• Call 1: 4 Grouped Read Tools (mode ANY)</text>
+  <text x="1036" y="219" font-size="12.5" fill="#1E293B">• Call 2: Structured Output (Zod JSON)</text>
+  <text x="1036" y="240" font-size="12.5" fill="#1E293B">• Seam Test: ScriptedLlmGateway</text>
+
+  <!-- 4.2 Neon -->
+  <rect x="1014" y="274" width="340" height="138" rx="12" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.4" />
+  <circle cx="1048" cy="308" r="17" fill="#FFE4E6" stroke="#E11D48" stroke-width="1.4" />
+  <text x="1048" y="313" text-anchor="middle" font-size="12" font-weight="800" fill="#BE123C">DB</text>
+  <text x="1076" y="304" font-size="14.5" font-weight="700" fill="#9F1239">4.2 Neon PostgreSQL</text>
+  <text x="1076" y="322" font-size="12" font-weight="600" fill="#BE123C">Drizzle ORM (neon-http · Stateless)</text>
+  <text x="1036" y="350" font-size="12.5" fill="#1E293B">• Better Auth (user, session, account)</text>
+  <text x="1036" y="371" font-size="12.5" fill="#1E293B">• agent_sessions &amp; audit_logs</text>
+  <text x="1036" y="392" font-size="12.5" fill="#1E293B">• router_locks (atomic TTL lock)</text>
+
+  <!-- 4.3 MikroTik -->
+  <rect x="1014" y="426" width="340" height="138" rx="12" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.4" />
+  <circle cx="1048" cy="460" r="17" fill="#FFE4E6" stroke="#E11D48" stroke-width="1.4" />
+  <text x="1048" y="465" text-anchor="middle" font-size="12" font-weight="800" fill="#BE123C">OS</text>
+  <text x="1076" y="456" font-size="14.5" font-weight="700" fill="#9F1239">4.3 MikroTik RouterOS v7</text>
+  <text x="1076" y="474" font-size="12" font-weight="600" fill="#BE123C">HTTPS REST API (www-ssl · agent-svc)</text>
+  <text x="1036" y="502" font-size="12.5" fill="#1E293B">• CHR VPS Sandbox (juri 24/7)</text>
+  <text x="1036" y="523" font-size="12.5" fill="#1E293B">• hAP Fisik (WiFi + bukti speedtest)</text>
+  <text x="1036" y="544" font-size="12.5" fill="#1E293B">• Seam Test: InMemoryRouterClient</text>
+
+  <!-- ==================== 5. DEPLOYMENT & INFRASTRUCTURE (PURPLE) ==================== -->
+  <g filter="url(#card-shadow)">
+    <rect x="180" y="628" width="820" height="146" rx="14" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.6" />
+  </g>
+  <circle cx="424" cy="658" r="13" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.4" />
+  <text x="424" y="662" text-anchor="middle" font-size="11" font-weight="800" fill="#6D28D9">OPS</text>
+  <text x="448" y="657" font-size="15.5" font-weight="700" fill="#4C1D95">5. Cloud &amp; Router Infrastructure</text>
+  <text x="590" y="677" text-anchor="middle" font-size="12" fill="#6D28D9">Stateless Serverless Hosting + Dedicated CHR Sandbox &amp; Local Physical Demo</text>
+
+  <!-- 5a -->
+  <rect x="200" y="694" width="176" height="62" rx="9" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.3" />
+  <text x="288" y="720" text-anchor="middle" font-size="13" font-weight="700" fill="#0F172A">Vercel Fluid Compute</text>
+  <text x="288" y="740" text-anchor="middle" font-size="11.5" fill="#475569">Next.js Web &amp; API (60–120s)</text>
+
+  <line x1="376" y1="725" x2="399" y2="725" stroke="#1E293B" stroke-width="1.6" marker-end="url(#arrow-solid)" />
+
+  <!-- 5b -->
+  <rect x="402" y="694" width="176" height="62" rx="9" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.3" />
+  <text x="490" y="720" text-anchor="middle" font-size="13" font-weight="700" fill="#0F172A">Neon Serverless</text>
+  <text x="490" y="740" text-anchor="middle" font-size="11.5" fill="#475569">PostgreSQL HTTP (Auto-Wake)</text>
+
+  <line x1="578" y1="725" x2="601" y2="725" stroke="#1E293B" stroke-width="1.6" marker-end="url(#arrow-solid)" />
+
+  <!-- 5c -->
+  <rect x="604" y="694" width="176" height="62" rx="9" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.3" />
+  <text x="692" y="720" text-anchor="middle" font-size="13" font-weight="700" fill="#0F172A">VPS KVM Murah</text>
+  <text x="692" y="740" text-anchor="middle" font-size="11.5" fill="#475569">CHR v7 Sandbox (HTTPS)</text>
+
+  <line x1="780" y1="725" x2="803" y2="725" stroke="#1E293B" stroke-width="1.6" marker-end="url(#arrow-solid)" />
+
+  <!-- 5d -->
+  <rect x="806" y="694" width="176" height="62" rx="9" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.3" />
+  <text x="894" y="720" text-anchor="middle" font-size="13" font-weight="700" fill="#0F172A">Local LAN Demo</text>
+  <text x="894" y="740" text-anchor="middle" font-size="11.5" fill="#475569">hAP Fisik (WiFi + HP Uji)</text>
+
+  <!-- ==================== DASHED DEPLOYMENT ARROWS ==================== -->
+  <!-- Main bus from Box 5 top (x=590, y=628) to y=598 -->
+  <line x1="590" y1="628" x2="590" y2="598" stroke="#6D28D9" stroke-width="1.6" stroke-dasharray="6,5" />
+  <line x1="131" y1="598" x2="783" y2="598" stroke="#6D28D9" stroke-width="1.6" stroke-dasharray="6,5" />
+  <!-- Up to Box 1 -->
+  <line x1="131" y1="598" x2="131" y2="424" stroke="#6D28D9" stroke-width="1.6" stroke-dasharray="6,5" marker-end="url(#arrow-dashed)" />
+  <!-- Up to Box 2 -->
+  <line x1="427" y1="598" x2="427" y2="547" stroke="#6D28D9" stroke-width="1.6" stroke-dasharray="6,5" marker-end="url(#arrow-dashed)" />
+  <!-- Up to Box 3 -->
+  <line x1="783" y1="598" x2="783" y2="561" stroke="#6D28D9" stroke-width="1.6" stroke-dasharray="6,5" marker-end="url(#arrow-dashed)" />
+  <!-- Right from Box 5 to Box 4 bottom -->
+  <path d="M 1000 701 L 1184 701 L 1184 583" fill="none" stroke="#6D28D9" stroke-width="1.6" stroke-dasharray="6,5" marker-end="url(#arrow-dashed)" />
+
+  <!-- ==================== LEGEND BAR ==================== -->
+  <rect x="90" y="800" width="1220" height="52" rx="10" fill="#FAFAFA" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="116" y="831" font-size="13.5" font-weight="700" fill="#0F172A">Legend</text>
+
+  <!-- Solid Arrow Legend -->
+  <line x1="190" y1="826" x2="246" y2="826" stroke="#1E293B" stroke-width="1.8" marker-end="url(#arrow-solid)" />
+  <text x="260" y="822" font-size="12" font-weight="600" fill="#334155">Sync Request /</text>
+  <text x="260" y="837" font-size="12" fill="#475569">SSE Stream</text>
+
+  <!-- Dashed Arrow Legend -->
+  <line x1="382" y1="826" x2="438" y2="826" stroke="#6D28D9" stroke-width="1.6" stroke-dasharray="6,5" marker-end="url(#arrow-dashed)" />
+  <text x="452" y="822" font-size="12" font-weight="600" fill="#334155">Deployed /</text>
+  <text x="452" y="837" font-size="12" fill="#475569">Hosted On</text>
+
+  <!-- Color Swatches -->
+  <rect x="556" y="810" width="110" height="32" rx="7" fill="#F0F7FF" stroke="#3B82F6" stroke-width="1.2" />
+  <text x="611" y="830" text-anchor="middle" font-size="12.5" font-weight="600" fill="#1E3A8A">User</text>
+
+  <rect x="682" y="810" width="124" height="32" rx="7" fill="#F0FDF4" stroke="#22C55E" stroke-width="1.2" />
+  <text x="744" y="830" text-anchor="middle" font-size="12.5" font-weight="600" fill="#14532D">Frontend</text>
+
+  <rect x="822" y="810" width="124" height="32" rx="7" fill="#FFFBEB" stroke="#EAB308" stroke-width="1.2" />
+  <text x="884" y="830" text-anchor="middle" font-size="12.5" font-weight="600" fill="#713F12">Backend</text>
+
+  <rect x="962" y="810" width="166" height="32" rx="7" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.2" />
+  <text x="1045" y="830" text-anchor="middle" font-size="12.5" font-weight="600" fill="#9F1239">AI / Data / Router</text>
+
+  <rect x="1144" y="810" width="144" height="32" rx="7" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.2" />
+  <text x="1216" y="830" text-anchor="middle" font-size="12.5" font-weight="600" fill="#4C1D95">Deployment</text>
+</svg>

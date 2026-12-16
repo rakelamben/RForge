@@ -1,0 +1,262 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* 5 Industrial Forge Accent Tokens */
+  --forge-primary: #ff1e01;
+  --forge-primary-depth: #911100;
+  --forge-alloy: #d8dbda;
+  --forge-gunmetal: #515558;
+  --forge-obsidian: #0d0d0d;
+
+  /* Light-First Neutral Surfaces (docs/05-ui-design-system.md §3.2 + FigCraft Frame 1) */
+  --bg-canvas: #f7f8f8;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f3f4;
+  --bg-illust: #f4f5f6;
+  --bg-input: #f8f9fa;
+  --border-hairline: #d8dbda;
+  --border-rail: #e4e7e6;
+  --border-nav: #e2e5e4;
+  --text-primary: #0d0d0d;
+  --text-muted: #515558;
+  --text-faint: #9ea3a6;
+
+  /* Semantic Status Tokens (docs/05-ui-design-system.md §3.3) */
+  --status-pass: #047857;
+  --status-pass-bg: #ecfdf5;
+  --status-warn: #b45309;
+  --status-warn-bg: #fffbeb;
+  --status-skip: #515558;
+  --status-skip-bg: #f1f3f4;
+  --status-risk: #911100;
+  --status-risk-bg: #fef2f2;
+}
+
+.dark {
+  --bg-canvas: #0d0d0d;
+  --bg-surface: #161719;
+  --bg-subtle: #1f2124;
+  --bg-illust: #1b1d20;
+  --bg-input: #121315;
+  --border-hairline: #2e3136;
+  --border-rail: #23262b;
+  --border-nav: #26292e;
+  --text-primary: #f4f5f6;
+  --text-muted: #a0a6ac;
+  --text-faint: #676e75;
+
+  --status-pass: #34d399;
+  --status-pass-bg: #052e16;
+  --status-warn: #fbbf24;
+  --status-warn-bg: #451a03;
+  --status-skip: #a0a6ac;
+  --status-skip-bg: #27292d;
+  --status-risk: #fca5a5;
+  --status-risk-bg: #3b0a08;
+}
+
+@theme inline {
+  --font-sans: var(--font-ibm-plex-sans), "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", monospace;
+
+  --color-forge-primary: var(--forge-primary);
+  --color-forge-primary-depth: var(--forge-primary-depth);
+  --color-forge-alloy: var(--forge-alloy);
+  --color-forge-gunmetal: var(--forge-gunmetal);
+  --color-forge-obsidian: var(--forge-obsidian);
+
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-subtle: var(--bg-subtle);
+  --color-illust: var(--bg-illust);
+  --color-input-bg: var(--bg-input);
+  --color-hairline: var(--border-hairline);
+  --color-rail: var(--border-rail);
+  --color-nav-border: var(--border-nav);
+  --color-ink: var(--text-primary);
+  --color-muted-ink: var(--text-muted);
+  --color-faint-ink: var(--text-faint);
+
+  --color-status-pass: var(--status-pass);
+  --color-status-pass-bg: var(--status-pass-bg);
+  --color-status-warn: var(--status-warn);
+  --color-status-warn-bg: var(--status-warn-bg);
+  --color-status-skip: var(--status-skip);
+  --color-status-skip-bg: var(--status-skip-bg);
+  --color-status-risk: var(--status-risk);
+  --color-status-risk-bg: var(--status-risk-bg);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* === Ambient FigCraft Frame 1 Radial Glows === */
+
+.landing-glow-warm {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 30, 1, 0.065) 0%,
+    rgba(255, 30, 1, 0.018) 50%,
+    rgba(255, 30, 1, 0) 75%
+  );
+}
+
+.dark .landing-glow-warm {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 30, 1, 0.14) 0%,
+    rgba(255, 30, 1, 0.04) 48%,
+    rgba(255, 30, 1, 0) 75%
+  );
+}
+
+.landing-glow-cool {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(216, 219, 218, 0.34) 0%,
+    rgba(216, 219, 218, 0) 72%
+  );
+}
+
+.dark .landing-glow-cool {
+  background: radial-gradient(
+    ellipse at center,
+    rgba(81, 85, 88, 0.16) 0%,
+    rgba(81, 85, 88, 0) 72%
+  );
+}
+
+/* === Machined Keycap 3D Tactile Controls (docs/05-ui-design-system.md §3.4) === */
+
+.btn-forge-primary {
+  background: linear-gradient(180deg, #ff3314 0%, #e61b00 100%);
+  color: #ffffff;
+  border-radius: 10px;
+  box-shadow:
+    0 3px 6px rgba(145, 17, 0, 0.27),
+    0 0 0 1px rgba(145, 17, 0, 0.8),
+    inset 0 1.5px 0 rgba(255, 179, 167, 0.72),
+    inset 0 1px 1px rgba(255, 255, 255, 0.3);
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease,
+    filter 120ms ease;
+}
+
+.btn-forge-primary:hover:not(:disabled) {
+  filter: brightness(1.03);
+}
+
+.btn-forge-primary:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow:
+    0 1px 2px rgba(145, 17, 0, 0.36),
+    0 0 0 1px rgba(145, 17, 0, 0.9),
+    inset 0 1px 0 rgba(255, 179, 167, 0.4);
+}
+
+.btn-forge-secondary {
+  background: linear-gradient(180deg, #ececec 0%, #e1e1e1 100%);
+  color: #0d0d0d;
+  border-radius: 10px;
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.1),
+    0 0 0 1px rgba(0, 0, 0, 0.16),
+    inset 0 1.5px 0 rgba(253, 253, 253, 0.95);
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease,
+    background 120ms ease;
+}
+
+.btn-forge-secondary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #f3f3f3 0%, #e7e7e7 100%);
+}
+
+.btn-forge-secondary:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.12),
+    0 0 0 1px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(253, 253, 253, 0.72);
+}
+
+.dark .btn-forge-secondary {
+  background: linear-gradient(180deg, #272a2f 0%, #1d2024 100%);
+  color: #f4f5f6;
+  box-shadow:
+    0 2px 5px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(255, 255, 255, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.dark .btn-forge-secondary:hover:not(:disabled) {
+  background: linear-gradient(180deg, #2e3238 0%, #22252a 100%);
+}
+
+.dark .btn-forge-secondary:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(255, 255, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.btn-forge-tactical {
+  background: #0d0d0d;
+  color: #ffffff;
+  border-radius: 7px;
+  box-shadow:
+    0 2px 4px rgba(0, 0, 0, 0.15),
+    inset 0 1px 0 rgba(81, 85, 88, 0.9);
+}
+
+.dark .btn-forge-tactical {
+  background: #f4f5f6;
+  color: #0d0d0d;
+  box-shadow:
+    0 2px 5px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.card-forge-elevated {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow:
+    0 12px 30px rgba(13, 13, 13, 0.09),
+    0 0 0 1px rgba(13, 13, 13, 0.04);
+}
+
+.dark .card-forge-elevated {
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-forge-primary,
+  .btn-forge-secondary {
+    transition: none;
+  }
+
+  .btn-forge-primary:active:not(:disabled),
+  .btn-forge-secondary:active:not(:disabled),
+  .dark .btn-forge-secondary:active:not(:disabled) {
+    transform: none;
+  }
+}

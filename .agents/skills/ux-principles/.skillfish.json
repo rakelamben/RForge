@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "name": "ux-principles",
+  "owner": "eeriea",
+  "repo": "agent-skills",
+  "path": "plugins/uiux/ux-principles/skills/ux-principles",
+  "branch": "main",
+  "sha": "00d4ef783fea32eececf79eb87cfdfdd57db0604",
+  "source": "manual"
+}

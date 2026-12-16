@@ -1,0 +1,899 @@
+[
+  {
+    "command": "node.create",
+    "params": {
+      "type": "frame",
+      "name": "01 - Landing & Split Auth (1440x900)",
+      "x": 0,
+      "y": 0,
+      "width": 1440,
+      "height": 900,
+      "props": {
+        "fill": "#F7F8F8",
+        "clip": true
+      },
+      "children": [
+        {
+          "type": "ellipse",
+          "name": "BgWarmGlowRight",
+          "x": 760,
+          "y": 10,
+          "width": 740,
+          "height": 540,
+          "props": {
+            "fills": [
+              {
+                "type": "radialGradient",
+                "stops": ["#FF1E0110", "#FF1E0104", "#FF1E0100"]
+              }
+            ]
+          }
+        },
+        {
+          "type": "ellipse",
+          "name": "BgCoolGlowLeft",
+          "x": -100,
+          "y": 120,
+          "width": 600,
+          "height": 420,
+          "props": {
+            "fills": [
+              {
+                "type": "radialGradient",
+                "stops": ["#D8DBDA55", "#D8DBDA00"]
+              }
+            ]
+          }
+        },
+        {
+          "type": "rectangle",
+          "name": "GridRailLeft",
+          "x": 120,
+          "y": 68,
+          "width": 1,
+          "height": 772,
+          "props": { "fill": "#E4E7E6" }
+        },
+        {
+          "type": "rectangle",
+          "name": "GridRailUpperSplit",
+          "x": 846,
+          "y": 68,
+          "width": 1,
+          "height": 448,
+          "props": { "fill": "#E4E7E6" }
+        },
+        {
+          "type": "rectangle",
+          "name": "GridRailRight",
+          "x": 1320,
+          "y": 68,
+          "width": 1,
+          "height": 772,
+          "props": { "fill": "#E4E7E6" }
+        },
+        {
+          "type": "rectangle",
+          "name": "GridHorizontalMid",
+          "x": 0,
+          "y": 516,
+          "width": 1440,
+          "height": 1,
+          "props": { "fill": "#E4E7E6" }
+        },
+        {
+          "type": "text",
+          "name": "BgTextureMono1",
+          "x": 148,
+          "y": 92,
+          "text": "GET /rest/interface?.proplist=.id,name,type  ·  SANITIZE wan=<WAN_PUBLIC_IP>  ·  LOCK TTL=180s",
+          "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 10.5, "fill": "#D4D8D7" }
+        },
+        {
+          "type": "text",
+          "name": "BgTextureMono2",
+          "x": 148,
+          "y": 486,
+          "text": "192.168.10.1/24  ·  comment=agent:<session_id>  ·  ROLLBACK_ORDER 100->10",
+          "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 10.5, "fill": "#D4D8D7" }
+        },
+        {
+          "type": "frame",
+          "name": "Navbar",
+          "x": 0,
+          "y": 0,
+          "width": 1440,
+          "height": 68,
+          "props": {
+            "fill": "#FFFFFFEB",
+            "stroke": "#E2E5E4",
+            "strokeBottomWeight": 1,
+            "layout": "horizontal",
+            "padding": [0, 120, 0, 120],
+            "mainAlign": "spaceBetween",
+            "crossAlign": "center"
+          },
+          "children": [
+            {
+              "type": "frame",
+              "name": "BrandGroup",
+              "props": {
+                "fill": "none",
+                "layout": "horizontal",
+                "gap": 12,
+                "crossAlign": "center",
+                "sizingH": "hug",
+                "sizingV": "hug"
+              },
+              "children": [
+                {
+                  "type": "rectangle",
+                  "name": "RForgeLogoSlot",
+                  "width": 34,
+                  "height": 34,
+                  "props": {
+                    "fill": "none",
+                    "cornerRadius": 8
+                  }
+                },
+                {
+                  "type": "text",
+                  "name": "BrandName",
+                  "text": "RForge",
+                  "props": {
+                    "fontFamily": "IBM Plex Sans",
+                    "fontWeight": 700,
+                    "fontSize": 20,
+                    "letterSpacing": -0.5,
+                    "fill": "#0D0D0D"
+                  }
+                },
+                {
+                  "type": "frame",
+                  "name": "RouterOsBadge",
+                  "height": 24,
+                  "props": {
+                    "fill": "#F3F4F5",
+                    "stroke": "#D8DBDA",
+                    "strokeWeight": 1,
+                    "cornerRadius": 6,
+                    "layout": "horizontal",
+                    "padding": [0, 9, 0, 9],
+                    "mainAlign": "center",
+                    "crossAlign": "center",
+                    "sizingH": "hug",
+                    "sizingV": "fixed"
+                  },
+                  "children": [
+                    {
+                      "type": "text",
+                      "name": "RouterOsBadgeText",
+                      "text": "RouterOS v7.1+",
+                      "props": {
+                        "fontFamily": "JetBrains Mono",
+                        "fontWeight": 500,
+                        "fontSize": 11.5,
+                        "fill": "#515558"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "ThemeToggle3D",
+              "height": 36,
+              "props": {
+                "fill": "#E3E3E3CC",
+                "strokes": [
+                  {
+                    "type": "linearGradient",
+                    "stops": ["#FDFDFDFF", "#F1F1F100"],
+                    "from": [0.5, 0],
+                    "to": [0.5, 1]
+                  }
+                ],
+                "strokeWeight": 1.5,
+                "strokeAlign": "inside",
+                "cornerRadius": 10,
+                "effects": [
+                  { "type": "dropShadow", "color": "#0000001A", "offset": [0, 2], "radius": 4, "spread": 0 },
+                  { "type": "dropShadow", "color": "#00000029", "offset": [0, 0], "radius": 0, "spread": 1 }
+                ],
+                "layout": "horizontal",
+                "padding": [0, 16, 0, 16],
+                "mainAlign": "center",
+                "crossAlign": "center",
+                "sizingH": "hug",
+                "sizingV": "fixed"
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "name": "ThemeLabel",
+                  "text": "Mode Gelap",
+                  "props": {
+                    "fontFamily": "IBM Plex Sans",
+                    "fontWeight": 600,
+                    "fontSize": 12,
+                    "fill": "#0D0D0D"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "name": "HeroProductLeft",
+          "x": 148,
+          "y": 196,
+          "width": 650,
+          "props": {
+            "fill": "none",
+            "layout": "vertical",
+            "gap": 18,
+            "sizingH": "fixed",
+            "sizingV": "hug"
+          },
+          "children": [
+            {
+              "type": "text",
+              "name": "HeroTitle",
+              "width": 620,
+              "text": "AI Agen untuk\nKonfigurasi MikroTik.",
+              "props": {
+                "fontFamily": "IBM Plex Sans",
+                "fontWeight": 700,
+                "fontSize": 50,
+                "lineHeight": "110%",
+                "letterSpacing": -1.5,
+                "fill": "#0D0D0D",
+                "textAutoResize": "height"
+              }
+            },
+            {
+              "type": "text",
+              "name": "HeroBody",
+              "width": 540,
+              "text": "Tulis kebutuhan jaringan, review diff-nya,\ndan terapkan dengan auto-rollback.",
+              "props": {
+                "fontFamily": "IBM Plex Sans",
+                "fontWeight": 400,
+                "fontSize": 17,
+                "lineHeight": "155%",
+                "fill": "#515558",
+                "textAutoResize": "height"
+              }
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "name": "AuthCardGlass3D",
+          "x": 874,
+          "y": 94,
+          "width": 420,
+          "props": {
+            "fill": "#FFFFFF",
+            "stroke": "#D8DBDA",
+            "strokeWeight": 1,
+            "cornerRadius": 16,
+            "padding": [20, 24, 20, 24],
+            "effects": [
+              { "type": "dropShadow", "color": "#0D0D0D18", "offset": [0, 12], "radius": 30, "spread": 0 },
+              { "type": "dropShadow", "color": "#0D0D0D12", "offset": [0, 0], "radius": 0, "spread": 1 }
+            ],
+            "layout": "vertical",
+            "gap": 13,
+            "sizingH": "fixed",
+            "sizingV": "hug"
+          },
+          "children": [
+            {
+              "type": "frame",
+              "name": "AuthTabs",
+              "height": 38,
+              "props": {
+                "fill": "#F1F3F4",
+                "stroke": "#E2E5E4",
+                "strokeWeight": 1,
+                "cornerRadius": 9,
+                "padding": [3, 3, 3, 3],
+                "layout": "horizontal",
+                "gap": 4,
+                "sizingH": "fill",
+                "sizingV": "fixed"
+              },
+              "children": [
+                {
+                  "type": "frame",
+                  "name": "TabLoginActive",
+                  "props": {
+                    "fill": "#0D0D0D",
+                    "strokes": [
+                      {
+                        "type": "linearGradient",
+                        "stops": ["#515558FF", "#0D0D0D00"],
+                        "from": [0.5, 0],
+                        "to": [0.5, 1]
+                      }
+                    ],
+                    "strokeWeight": 1,
+                    "strokeAlign": "inside",
+                    "cornerRadius": 7,
+                    "effects": [
+                      { "type": "dropShadow", "color": "#00000026", "offset": [0, 2], "radius": 4, "spread": 0 }
+                    ],
+                    "layout": "horizontal",
+                    "mainAlign": "center",
+                    "crossAlign": "center",
+                    "sizingH": "fill",
+                    "sizingV": "fill"
+                  },
+                  "children": [
+                    { "type": "text", "name": "TabLoginText", "text": "Masuk", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 700, "fontSize": 13, "fill": "#FFFFFF" } }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "name": "TabRegister",
+                  "props": {
+                    "fill": "none",
+                    "cornerRadius": 7,
+                    "layout": "horizontal",
+                    "mainAlign": "center",
+                    "crossAlign": "center",
+                    "sizingH": "fill",
+                    "sizingV": "fill"
+                  },
+                  "children": [
+                    { "type": "text", "name": "TabRegisterText", "text": "Daftar", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 600, "fontSize": 13, "fill": "#515558" } }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "EmailGroup",
+              "props": { "fill": "none", "layout": "vertical", "gap": 5, "sizingH": "fill", "sizingV": "hug" },
+              "children": [
+                { "type": "text", "name": "EmailLabel", "text": "Email", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 600, "fontSize": 12.5, "fill": "#0D0D0D" } },
+                {
+                  "type": "frame",
+                  "name": "EmailInput",
+                  "height": 38,
+                  "props": {
+                    "fill": "#F8F9FA",
+                    "stroke": "#D8DBDA",
+                    "strokeWeight": 1,
+                    "cornerRadius": 8,
+                    "padding": [0, 12, 0, 12],
+                    "layout": "horizontal",
+                    "crossAlign": "center",
+                    "sizingH": "fill",
+                    "sizingV": "fixed"
+                  },
+                  "children": [
+                    { "type": "text", "name": "EmailVal", "text": "teknisi@contoh.id", "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 12.5, "fill": "#515558" } }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "PassGroup",
+              "props": { "fill": "none", "layout": "vertical", "gap": 5, "sizingH": "fill", "sizingV": "hug" },
+              "children": [
+                { "type": "text", "name": "PassLabel", "text": "Password", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 600, "fontSize": 12.5, "fill": "#0D0D0D" } },
+                {
+                  "type": "frame",
+                  "name": "PassInput",
+                  "height": 38,
+                  "props": {
+                    "fill": "#F8F9FA",
+                    "stroke": "#D8DBDA",
+                    "strokeWeight": 1,
+                    "cornerRadius": 8,
+                    "padding": [0, 12, 0, 12],
+                    "layout": "horizontal",
+                    "crossAlign": "center",
+                    "sizingH": "fill",
+                    "sizingV": "fixed"
+                  },
+                  "children": [
+                    { "type": "text", "name": "PassVal", "text": "••••••••••••", "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 13.5, "fill": "#515558" } }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "SecondaryLoginBtn3D",
+              "height": 40,
+              "props": {
+                "fill": "#E3E3E3CC",
+                "strokes": [
+                  {
+                    "type": "linearGradient",
+                    "stops": ["#FDFDFDFF", "#F1F1F100"],
+                    "from": [0.5, 0],
+                    "to": [0.5, 1]
+                  }
+                ],
+                "strokeWeight": 1.5,
+                "strokeAlign": "inside",
+                "cornerRadius": 10,
+                "effects": [
+                  { "type": "dropShadow", "color": "#0000001A", "offset": [0, 2], "radius": 4, "spread": 0 },
+                  { "type": "dropShadow", "color": "#00000029", "offset": [0, 0], "radius": 0, "spread": 1 }
+                ],
+                "layout": "horizontal",
+                "mainAlign": "center",
+                "crossAlign": "center",
+                "sizingH": "fill",
+                "sizingV": "fixed"
+              },
+              "children": [
+                { "type": "text", "name": "SecBtnText", "text": "Masuk", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 600, "fontSize": 13.5, "fill": "#0D0D0D" } }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "DividerRow",
+              "props": { "fill": "none", "layout": "horizontal", "gap": 10, "crossAlign": "center", "sizingH": "fill", "sizingV": "hug" },
+              "children": [
+                { "type": "rectangle", "name": "DivL", "height": 1, "props": { "fill": "#E2E5E4", "sizingH": "fill" } },
+                { "type": "text", "name": "DivText", "text": "atau", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 500, "fontSize": 11.5, "fill": "#515558" } },
+                { "type": "rectangle", "name": "DivR", "height": 1, "props": { "fill": "#E2E5E4", "sizingH": "fill" } }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "PrimaryDemoCTA3D",
+              "height": 44,
+              "props": {
+                "fills": [
+                  {
+                    "type": "linearGradient",
+                    "stops": ["#FF3314", "#E61B00"],
+                    "from": [0.5, 0],
+                    "to": [0.5, 1]
+                  }
+                ],
+                "strokes": [
+                  {
+                    "type": "linearGradient",
+                    "stops": ["#FFB3A7CC", "#FF1E0100"],
+                    "from": [0.5, 0],
+                    "to": [0.5, 1]
+                  }
+                ],
+                "strokeWeight": 1.5,
+                "strokeAlign": "inside",
+                "cornerRadius": 10,
+                "effects": [
+                  { "type": "dropShadow", "color": "#91110045", "offset": [0, 3], "radius": 6, "spread": 0 },
+                  { "type": "dropShadow", "color": "#911100CC", "offset": [0, 0], "radius": 0, "spread": 1 },
+                  { "type": "innerShadow", "color": "#FFFFFF4D", "offset": [0, 1], "radius": 1, "spread": 0 }
+                ],
+                "layout": "horizontal",
+                "mainAlign": "center",
+                "crossAlign": "center",
+                "sizingH": "fill",
+                "sizingV": "fixed"
+              },
+              "children": [
+                { "type": "text", "name": "PrimaryCTAText", "text": "Masuk sebagai Teknisi Demo", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 700, "fontSize": 14.5, "fill": "#FFFFFF" } }
+              ]
+            },
+            {
+              "type": "text",
+              "name": "DemoAccounts",
+              "width": 372,
+              "text": "Akun demo: demo@rforge.dev  /  juri2@rforge.dev",
+              "props": {
+                "fontFamily": "JetBrains Mono",
+                "fontWeight": 400,
+                "fontSize": 11.5,
+                "textAlign": "center",
+                "fill": "#515558",
+                "textAutoResize": "height"
+              }
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "name": "WorkflowRow4Col",
+          "x": 120,
+          "y": 517,
+          "width": 1200,
+          "height": 323,
+          "props": {
+            "fill": "#FFFFFF",
+            "layout": "horizontal",
+            "gap": 0,
+            "sizingH": "fixed",
+            "sizingV": "fixed"
+          },
+          "children": [
+            {
+              "type": "frame",
+              "name": "WfCol1",
+              "width": 300,
+              "height": 323,
+              "props": {
+                "fill": "#FFFFFF",
+                "stroke": "#E4E7E6",
+                "strokeLeftWeight": 1,
+                "strokeRightWeight": 1,
+                "layout": "vertical",
+                "padding": [24, 20, 22, 20],
+                "gap": 10,
+                "sizingH": "fixed",
+                "sizingV": "fixed"
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "name": "Wf1Title",
+                  "text": "Inspect router",
+                  "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 700, "fontSize": 15, "letterSpacing": -0.2, "fill": "#0D0D0D" }
+                },
+                {
+                  "type": "text",
+                  "name": "Wf1Copy",
+                  "width": 258,
+                  "height": 42,
+                  "text": "Membaca status interface, subnet, dan firewall secara otomatis.",
+                  "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 400, "fontSize": 13, "lineHeight": "148%", "fill": "#515558" }
+                },
+                {
+                  "type": "frame",
+                  "name": "Wf1IllustBox",
+                  "width": 260,
+                  "height": 176,
+                  "props": {
+                    "fill": "#F4F5F6",
+                    "stroke": "#EAECEC",
+                    "strokeWeight": 1,
+                    "cornerRadius": 10,
+                    "clip": true,
+                    "layout": "horizontal",
+                    "padding": [12, 8, 12, 8],
+                    "mainAlign": "center",
+                    "crossAlign": "center",
+                    "sizingH": "fixed",
+                    "sizingV": "fixed"
+                  },
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "name": "Wf1ImageSlot",
+                      "width": 244,
+                      "height": 152,
+                      "props": { "fill": "none" }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "WfCol2",
+              "width": 300,
+              "height": 323,
+              "props": {
+                "fill": "#FFFFFF",
+                "stroke": "#E8EAEB",
+                "strokeRightWeight": 1,
+                "layout": "vertical",
+                "padding": [24, 20, 22, 20],
+                "gap": 10,
+                "sizingH": "fixed",
+                "sizingV": "fixed"
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "name": "Wf2Title",
+                  "text": "Validasi & review",
+                  "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 700, "fontSize": 15, "letterSpacing": -0.2, "fill": "#0D0D0D" }
+                },
+                {
+                  "type": "text",
+                  "name": "Wf2Copy",
+                  "width": 258,
+                  "height": 42,
+                  "text": "Memeriksa konflik jaringan dan meminta persetujuan sebelum eksekusi.",
+                  "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 400, "fontSize": 13, "lineHeight": "148%", "fill": "#515558" }
+                },
+                {
+                  "type": "frame",
+                  "name": "Wf2IllustBox",
+                  "width": 260,
+                  "height": 176,
+                  "props": {
+                    "fill": "#F4F5F6",
+                    "stroke": "#EAECEC",
+                    "strokeWeight": 1,
+                    "cornerRadius": 10,
+                    "clip": true,
+                    "layout": "horizontal",
+                    "padding": [12, 8, 12, 8],
+                    "mainAlign": "center",
+                    "crossAlign": "center",
+                    "sizingH": "fixed",
+                    "sizingV": "fixed"
+                  },
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "name": "Wf2ImageSlot",
+                      "width": 244,
+                      "height": 152,
+                      "props": { "fill": "none" }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "WfCol3",
+              "width": 300,
+              "height": 323,
+              "props": {
+                "fill": "#FFFFFF",
+                "stroke": "#E8EAEB",
+                "strokeRightWeight": 1,
+                "layout": "vertical",
+                "padding": [24, 20, 22, 20],
+                "gap": 10,
+                "sizingH": "fixed",
+                "sizingV": "fixed"
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "name": "Wf3Title",
+                  "text": "Apply & rollback",
+                  "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 700, "fontSize": 15, "letterSpacing": -0.2, "fill": "#0D0D0D" }
+                },
+                {
+                  "type": "text",
+                  "name": "Wf3Copy",
+                  "width": 258,
+                  "height": 42,
+                  "text": "Menerapkan konfigurasi berurutan dan membatalkannya otomatis jika gagal.",
+                  "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 400, "fontSize": 13, "lineHeight": "148%", "fill": "#515558" }
+                },
+                {
+                  "type": "frame",
+                  "name": "Wf3IllustBox",
+                  "width": 260,
+                  "height": 176,
+                  "props": {
+                    "fill": "#F4F5F6",
+                    "stroke": "#EAECEC",
+                    "strokeWeight": 1,
+                    "cornerRadius": 10,
+                    "clip": true,
+                    "layout": "horizontal",
+                    "padding": [12, 8, 12, 8],
+                    "mainAlign": "center",
+                    "crossAlign": "center",
+                    "sizingH": "fixed",
+                    "sizingV": "fixed"
+                  },
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "name": "Wf3ImageSlot",
+                      "width": 244,
+                      "height": 152,
+                      "props": { "fill": "none" }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "name": "WfCol4",
+              "width": 300,
+              "height": 323,
+              "props": {
+                "fill": "#FFFFFF",
+                "stroke": "#E4E7E6",
+                "strokeRightWeight": 1,
+                "layout": "vertical",
+                "padding": [24, 20, 22, 20],
+                "gap": 10,
+                "sizingH": "fixed",
+                "sizingV": "fixed"
+              },
+              "children": [
+                {
+                  "type": "text",
+                  "name": "Wf4Title",
+                  "text": "Verifikasi & BAST",
+                  "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 700, "fontSize": 15, "letterSpacing": -0.2, "fill": "#0D0D0D" }
+                },
+                {
+                  "type": "text",
+                  "name": "Wf4Copy",
+                  "width": 258,
+                  "height": 42,
+                  "text": "Menguji koneksi aktif lalu mencetak dokumentasi serah terima.",
+                  "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 400, "fontSize": 13, "lineHeight": "148%", "fill": "#515558" }
+                },
+                {
+                  "type": "frame",
+                  "name": "Wf4IllustBox",
+                  "width": 260,
+                  "height": 176,
+                  "props": {
+                    "fill": "#F4F5F6",
+                    "stroke": "#EAECEC",
+                    "strokeWeight": 1,
+                    "cornerRadius": 10,
+                    "clip": true,
+                    "layout": "horizontal",
+                    "padding": [12, 8, 12, 8],
+                    "mainAlign": "center",
+                    "crossAlign": "center",
+                    "sizingH": "fixed",
+                    "sizingV": "fixed"
+                  },
+                  "children": [
+                    {
+                      "type": "rectangle",
+                      "name": "Wf4ImageSlot",
+                      "width": 244,
+                      "height": 152,
+                      "props": { "fill": "none" }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "name": "CrosshairL",
+          "x": 115,
+          "y": 507,
+          "text": "+",
+          "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 14, "fill": "#9EA3A6" }
+        },
+        {
+          "type": "text",
+          "name": "CrosshairC1",
+          "x": 415,
+          "y": 507,
+          "text": "+",
+          "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 14, "fill": "#9EA3A6" }
+        },
+        {
+          "type": "text",
+          "name": "CrosshairC2",
+          "x": 715,
+          "y": 507,
+          "text": "+",
+          "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 14, "fill": "#9EA3A6" }
+        },
+        {
+          "type": "text",
+          "name": "CrosshairSplit",
+          "x": 841,
+          "y": 507,
+          "text": "+",
+          "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 14, "fill": "#9EA3A6" }
+        },
+        {
+          "type": "text",
+          "name": "CrosshairC3",
+          "x": 1015,
+          "y": 507,
+          "text": "+",
+          "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 14, "fill": "#9EA3A6" }
+        },
+        {
+          "type": "text",
+          "name": "CrosshairR",
+          "x": 1315,
+          "y": 507,
+          "text": "+",
+          "props": { "fontFamily": "JetBrains Mono", "fontWeight": 400, "fontSize": 14, "fill": "#9EA3A6" }
+        },
+        {
+          "type": "frame",
+          "name": "FooterBar",
+          "x": 0,
+          "y": 840,
+          "width": 1440,
+          "height": 60,
+          "props": {
+            "fill": "#FFFFFFEB",
+            "stroke": "#E2E5E4",
+            "strokeTopWeight": 1,
+            "layout": "horizontal",
+            "padding": [0, 120, 0, 120],
+            "mainAlign": "spaceBetween",
+            "crossAlign": "center"
+          },
+          "children": [
+            {
+              "type": "text",
+              "name": "FooterCopyright",
+              "text": "© 2026 RForge (Router Forge) · Lisensi MIT",
+              "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 500, "fontSize": 12, "fill": "#515558" }
+            },
+            {
+              "type": "frame",
+              "name": "FooterLinks",
+              "props": {
+                "fill": "none",
+                "layout": "horizontal",
+                "gap": 24,
+                "crossAlign": "center",
+                "sizingH": "hug",
+                "sizingV": "hug"
+              },
+              "children": [
+                { "type": "text", "name": "Link1", "text": "Panduan Setup RouterOS", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 500, "fontSize": 12, "fill": "#0D0D0D" } },
+                { "type": "text", "name": "Link2", "text": "Dokumentasi", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 500, "fontSize": 12, "fill": "#0D0D0D" } },
+                { "type": "text", "name": "Link3", "text": "GitHub", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 500, "fontSize": 12, "fill": "#0D0D0D" } },
+                { "type": "text", "name": "Link4", "text": "Tech League 2026", "props": { "fontFamily": "IBM Plex Sans", "fontWeight": 500, "fontSize": 12, "fill": "#515558" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "command": "image.place",
+    "params": {
+      "path": "d:\\routerosagent\\design\\rforge-logo.png",
+      "target": 13,
+      "mode": "fit"
+    }
+  },
+  {
+    "command": "image.place",
+    "params": {
+      "path": "d:\\routerosagent\\design\\illustrations\\wf-1-inspect.png",
+      "target": 50,
+      "mode": "fit"
+    }
+  },
+  {
+    "command": "image.place",
+    "params": {
+      "path": "d:\\routerosagent\\design\\illustrations\\wf-2-validate.png",
+      "target": 55,
+      "mode": "fit"
+    }
+  },
+  {
+    "command": "image.place",
+    "params": {
+      "path": "d:\\routerosagent\\design\\illustrations\\wf-3-apply.png",
+      "target": 60,
+      "mode": "fit"
+    }
+  },
+  {
+    "command": "image.place",
+    "params": {
+      "path": "d:\\routerosagent\\design\\illustrations\\wf-4-verify.png",
+      "target": 65,
+      "mode": "fit"
+    }
+  }
+]

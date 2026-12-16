@@ -1,0 +1,26 @@
+# Dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# Next.js
+/.next/
+/out/
+/build
+
+# Environment files (keep .env.example)
+.env
+.env.local
+.env.*.local
+
+# Debug & caches
+npm-debug.log*
+*.tsbuildinfo
+next-env.d.ts
+
+# Local VM images, raw design artifacts & scratch tickets
+chr-7.25.3.vdi/
+chr-7.25.3.vdi.zip
+Mikrotik-CHR/
+.scratch/
+guidebook.pdf
