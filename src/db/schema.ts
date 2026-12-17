@@ -98,12 +98,52 @@ export const AGENT_SESSION_STATUSES = [
   "DONE_WITH_WARNING",
   "ROLLED_BACK",
   "REJECTED",
+  "CANCELLED",
+  "SUPERSEDED",
+  "STALE",
   "FAILED",
 ] as const;
 
 export type AgentSessionStatus = (typeof AGENT_SESSION_STATUSES)[number];
 
+export const CHANGE_PROPOSAL_STATUSES = [
+  "CLARIFYING",
+  "PLANNING",
+  "VALIDATING",
+  "AWAIT_APPROVAL",
+  "APPLYING",
+  "VERIFYING",
+  "ROLLING_BACK",
+  "DONE",
+  "DONE_WITH_WARNING",
+  "ROLLED_BACK",
+  "REJECTED",
+  "CANCELLED",
+  "SUPERSEDED",
+  "STALE",
+  "FAILED",
+] as const;
+
+export type ChangeProposalStatus = (typeof CHANGE_PROPOSAL_STATUSES)[number];
+
+export const ACTIVE_RUN_KINDS = ["READ", "MUTATION"] as const;
+export type ActiveRunKind = (typeof ACTIVE_RUN_KINDS)[number];
+
+export const SESSION_MESSAGE_ROLES = ["user", "assistant", "system"] as const;
+export type SessionMessageRole = (typeof SESSION_MESSAGE_ROLES)[number];
+
+export const SESSION_MESSAGE_KINDS = [
+  "user",
+  "tools",
+  "answer",
+  "clarify",
+  "plan_summary",
+  "system_notice",
+] as const;
+export type SessionMessageKind = (typeof SESSION_MESSAGE_KINDS)[number];
+
 export const AUDIT_PHASES = [
+  "ROUTE",
   "INSPECT",
   "PLAN",
   "VALIDATE",
@@ -139,6 +179,12 @@ export const agentSessions = pgTable(
     appliedResources: jsonb("applied_resources").notNull().default([]),
     verification: jsonb("verification"),
     revisionCount: integer("revision_count").notNull().default(0),
+    activeProposalId: uuid("active_proposal_id"),
+    activeRunId: uuid("active_run_id"),
+    activeRunKind: text("active_run_kind").$type<ActiveRunKind>(),
+    activeRunExpiresAt: timestamp("active_run_expires_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -147,6 +193,71 @@ export const agentSessions = pgTable(
       .defaultNow(),
   },
   (table) => [index("agent_sessions_user_id_idx").on(table.userId)]
+);
+
+export const changeProposals = pgTable(
+  "change_proposals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => agentSessions.id, { onDelete: "cascade" }),
+    routerTarget: text("router_target").notNull().$type<RouterTargetId>(),
+    status: text("status").notNull().$type<ChangeProposalStatus>(),
+    version: integer("version").notNull().default(1),
+    goal: text("goal").notNull(),
+    clarifyQa: jsonb("clarify_qa"),
+    clarifyRounds: integer("clarify_rounds").notNull().default(0),
+    routerFacts: jsonb("router_facts"),
+    factsFingerprint: text("facts_fingerprint"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    plan: jsonb("plan"),
+    validation: jsonb("validation"),
+    appliedResources: jsonb("applied_resources").notNull().default([]),
+    verification: jsonb("verification"),
+    revisionCount: integer("revision_count").notNull().default(0),
+    applyIdempotencyKey: text("apply_idempotency_key"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("change_proposals_session_created_idx").on(
+      table.sessionId,
+      table.createdAt
+    ),
+    index("change_proposals_session_status_idx").on(
+      table.sessionId,
+      table.status
+    ),
+  ]
+);
+
+export const sessionMessages = pgTable(
+  "session_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sessionId: uuid("session_id")
+      .notNull()
+      .references(() => agentSessions.id, { onDelete: "cascade" }),
+    proposalId: uuid("proposal_id"),
+    role: text("role").notNull().$type<SessionMessageRole>(),
+    kind: text("kind").notNull().$type<SessionMessageKind>(),
+    payload: jsonb("payload").notNull(),
+    clientMessageId: text("client_message_id"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("session_messages_session_created_idx").on(
+      table.sessionId,
+      table.createdAt
+    ),
+  ]
 );
 
 export const auditLogs = pgTable(

@@ -1,7 +1,11 @@
+import type { ChangeProposalStatus } from "@/db/schema";
 import type {
   AgentOutput,
+  ClarifyOutput,
   ClarifyQaEntry,
+  PlanOutput,
   RouterFacts,
+  TurnClassification,
 } from "@/lib/agent/schemas";
 
 export const READ_TOOL_NAMES = [
@@ -60,10 +64,27 @@ export interface DecideResult {
   fallbackTriggered: boolean;
 }
 
+export interface TurnClassifyInput {
+  message: string;
+  routerLabel: string;
+  activeProposalStatus: ChangeProposalStatus | null;
+  activeProposalGoal?: string;
+  pendingClarify?: ClarifyOutput;
+  currentPlan?: PlanOutput | null;
+  routerFacts?: RouterFacts | null;
+}
+
+export interface TurnClassifyResult {
+  decision: TurnClassification;
+  modelUsed: string;
+  fallbackTriggered: boolean;
+}
+
 /**
  * Vendor-agnostic Seam #2: zero @google/genai types leak outside src/lib/llm/.
  */
 export interface LlmGateway {
+  classifyTurn(input: TurnClassifyInput): Promise<TurnClassifyResult>;
   inspectWithTools(
     input: InspectInput,
     toolRunner: ReadToolRunner

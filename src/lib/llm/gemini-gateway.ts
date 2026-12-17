@@ -8,6 +8,8 @@ import {
 import {
   AgentOutputSchema,
   buildDecideResponseJsonSchema,
+  buildTurnClassifyResponseJsonSchema,
+  TurnClassificationSchema,
   type AgentOutput,
 } from "@/lib/agent/schemas";
 import {
@@ -17,8 +19,10 @@ import {
 } from "./fallback";
 import {
   buildDecideUserPrompt,
+  buildTurnClassifyUserPrompt,
   DECIDE_SYSTEM_PROMPT,
   INSPECT_SYSTEM_PROMPT,
+  TURN_CLASSIFY_SYSTEM_PROMPT,
 } from "./prompts";
 import {
   READ_TOOL_NAMES,
@@ -29,6 +33,8 @@ import {
   type LlmGateway,
   type ReadToolName,
   type ReadToolRunner,
+  type TurnClassifyInput,
+  type TurnClassifyResult,
 } from "./types";
 
 const MAX_INSPECT_TURNS = 5;
@@ -85,6 +91,7 @@ const READ_TOOL_DECLARATIONS: FunctionDeclaration[] = [
 ];
 
 const DECIDE_RESPONSE_JSON_SCHEMA = buildDecideResponseJsonSchema();
+const TURN_CLASSIFY_RESPONSE_JSON_SCHEMA = buildTurnClassifyResponseJsonSchema();
 
 function isReadToolName(name: string | undefined): name is ReadToolName {
   return Boolean(name && (READ_TOOL_NAMES as readonly string[]).includes(name));
@@ -202,6 +209,53 @@ export class GeminiLlmGateway implements LlmGateway {
       this.modelsApi = ai.models as unknown as GeminiModelsLike;
     }
     this.models = models;
+  }
+
+  async classifyTurn(input: TurnClassifyInput): Promise<TurnClassifyResult> {
+    const userPrompt = buildTurnClassifyUserPrompt(input);
+    // Use the lightweight fallback model first for low-latency routing, falling back to primary
+    const fastFirstModels: ModelConfig = {
+      primary: this.models.fallback,
+      fallback: this.models.primary,
+    };
+
+    const {
+      result: response,
+      modelUsed,
+      fallbackTriggered,
+    } = await withModelFallback(
+      (model) =>
+        this.modelsApi.generateContent({
+          model,
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          config: {
+            systemInstruction: TURN_CLASSIFY_SYSTEM_PROMPT,
+            temperature: 0.0,
+            responseMimeType: "application/json",
+            responseJsonSchema: TURN_CLASSIFY_RESPONSE_JSON_SCHEMA,
+          },
+        }),
+      fastFirstModels
+    );
+
+    const rawText = response.text;
+    if (!rawText) {
+      throw new Error("Turn classifier tidak mengembalikan output JSON.");
+    }
+
+    const parsedJson = JSON.parse(rawText.trim()) as unknown;
+    const validated = TurnClassificationSchema.safeParse(parsedJson);
+    if (!validated.success) {
+      throw new Error(
+        `Validasi hasil Turn Router gagal: ${validated.error.issues[0]?.message ?? "invalid"}`
+      );
+    }
+
+    return {
+      decision: validated.data,
+      modelUsed,
+      fallbackTriggered,
+    };
   }
 
   async inspectWithTools(

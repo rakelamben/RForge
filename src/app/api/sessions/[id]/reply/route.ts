@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
 import { requireApiSession } from "@/lib/api-auth";
+import { createRouterClient } from "@/lib/router/factory";
 import { getRouterProfile } from "@/lib/router/registry";
 import { createLlmGateway, isGeminiConfigured } from "@/lib/llm/factory";
 import { ReplySessionRequestSchema } from "@/lib/agent/schemas";
+import {
+  isRunLeaseActive,
+  MUTATION_PROPOSAL_STATUSES,
+} from "@/lib/agent/facts-fingerprint";
 import { DrizzleSessionStore } from "@/lib/agent/session-store";
 import { createSseResponse, parseJsonRequestBody } from "@/lib/agent/sse";
-import { runClarifyReply } from "@/lib/agent/orchestrator";
+import { runSessionTurn } from "@/lib/agent/orchestrator";
 
 export const maxDuration = 60;
 
@@ -50,11 +55,30 @@ export async function POST(
     );
   }
 
-  if (existing.status !== "AWAIT_CLARIFY") {
+  // Self-healing run lease check: only block if a lease is genuinely active and NOT expired
+  if (isRunLeaseActive(existing.activeRunKind, existing.activeRunExpiresAt)) {
     return NextResponse.json(
       {
+        code:
+          existing.activeRunKind === "MUTATION"
+            ? "MUTATION_IN_PROGRESS"
+            : "SESSION_BUSY",
         error:
-          "Sesi ini tidak sedang menunggu klarifikasi. Mulai sesi baru untuk instruksi berikutnya.",
+          existing.activeRunKind === "MUTATION"
+            ? "Konfigurasi sedang diterapkan ke router. Tunggu hingga selesai sebelum mengirim pesan."
+            : "Sesi ini masih memproses permintaan sebelumnya. Tunggu sebentar lalu coba lagi.",
+      },
+      { status: 409 }
+    );
+  }
+
+  const activeProposal = await store.getActiveProposalForSession(existing.id);
+  if (activeProposal && MUTATION_PROPOSAL_STATUSES.has(activeProposal.status)) {
+    return NextResponse.json(
+      {
+        code: "MUTATION_IN_PROGRESS",
+        error:
+          "Konfigurasi sedang berjalan di router. Tunggu proses selesai sebelum mengirim pesan baru.",
       },
       { status: 409 }
     );
@@ -71,13 +95,24 @@ export async function POST(
   }
 
   const profile = getRouterProfile(existing.routerTarget);
+  if (!profile) {
+    return NextResponse.json(
+      { error: "Profil router untuk sesi ini tidak lagi tersedia di server." },
+      { status: 404 }
+    );
+  }
+
+  const routerClient = createRouterClient(profile);
   const llmGateway = createLlmGateway();
 
   return createSseResponse((emit) =>
-    runClarifyReply({
+    runSessionTurn({
       session: existing,
-      profileLabel: profile?.label ?? existing.routerTarget,
+      profile,
       message: parsed.data.message,
+      action: parsed.data.action,
+      clientMessageId: parsed.data.clientMessageId,
+      routerClient,
       llmGateway,
       store,
       emit,

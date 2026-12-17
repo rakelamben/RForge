@@ -10,7 +10,9 @@ import { cn } from "@/lib/utils";
 export interface ChatFeedProps {
   entries: FeedEntry[];
   isAwaitingClarify?: boolean;
+  isStreaming?: boolean;
   onQuickAnswer?: (answerText: string) => void;
+  onCancelClarify?: () => void;
 }
 
 function FindingRow({ finding }: { finding: AnswerFinding }) {
@@ -59,7 +61,9 @@ function FindingRow({ finding }: { finding: AnswerFinding }) {
 export function ChatFeed({
   entries,
   isAwaitingClarify = false,
+  isStreaming = false,
   onQuickAnswer,
+  onCancelClarify,
 }: ChatFeedProps) {
   let lastClarifyIndex = -1;
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -90,6 +94,19 @@ export function ChatFeed({
               isRunning={entry.isRunning}
               phaseMessage={entry.phaseMessage}
             />
+          );
+        }
+
+        if (entry.kind === "system_notice") {
+          return (
+            <div
+              key={entry.id}
+              className="flex items-center gap-3 text-xs text-muted-ink"
+            >
+              <span className="h-px flex-1 bg-rail" aria-hidden="true" />
+              <span>{entry.text}</span>
+              <span className="h-px flex-1 bg-rail" aria-hidden="true" />
+            </div>
           );
         }
 
@@ -159,9 +176,9 @@ export function ChatFeed({
                     <p className="text-sm font-medium text-ink">
                       {idx + 1}. {q.question}
                     </p>
-                    <p className="pl-4 text-xs text-muted-ink">
+                    <p className="pl-4 text-xs leading-relaxed text-muted-ink">
                       Rekomendasi default:{" "}
-                      <span className="font-mono text-ink">
+                      <span className="font-medium text-ink">
                         {q.recommendedDefault}
                       </span>
                     </p>
@@ -169,21 +186,36 @@ export function ChatFeed({
                 ))}
               </ol>
 
-              {showQuickDefault && onQuickAnswer && (
-                <div className="pt-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onQuickAnswer(
-                        clarify.questions
-                          .map((q) => `${q.question}: ${q.recommendedDefault}`)
-                          .join("; ")
-                      )
-                    }
-                    className="cursor-pointer rounded-full border border-hairline bg-surface px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
-                  >
-                    Gunakan semua rekomendasi default
-                  </button>
+              {showQuickDefault && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {onQuickAnswer && (
+                    <button
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={() =>
+                        onQuickAnswer(
+                          clarify.questions
+                            .map(
+                              (q) => `${q.question}: ${q.recommendedDefault}`
+                            )
+                            .join("; ")
+                        )
+                      }
+                      className="cursor-pointer rounded-full border border-hairline bg-surface px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Gunakan semua rekomendasi default
+                    </button>
+                  )}
+                  {onCancelClarify && (
+                    <button
+                      type="button"
+                      disabled={isStreaming}
+                      onClick={onCancelClarify}
+                      className="cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium text-muted-ink transition-colors hover:bg-subtle hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Batal
+                    </button>
+                  )}
                 </div>
               )}
             </div>

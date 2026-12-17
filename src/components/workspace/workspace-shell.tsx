@@ -83,7 +83,7 @@ export function WorkspaceShell({
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const feedEndRef = React.useRef<HTMLDivElement>(null);
 
-  const { state: stream, startSession, sendReply, resetSession } =
+  const { state: stream, startSession, sendReply, cancelProposal, resetSession } =
     useAgentSessionStream();
 
   const selectedRouter =
@@ -199,7 +199,8 @@ export function WorkspaceShell({
       return;
     }
 
-    if (stream.sessionId && stream.status === "AWAIT_CLARIFY") {
+    // Keep all follow-up prompts inside the SAME session; only "+ Sesi Baru" opens a new session
+    if (stream.sessionId) {
       await sendReply(trimmed, () => setBrief(""));
     } else {
       await startSession(selectedRouter.id, trimmed, () => setBrief(""));
@@ -431,7 +432,11 @@ export function WorkspaceShell({
                     <ChatFeed
                       entries={stream.feed}
                       isAwaitingClarify={stream.status === "AWAIT_CLARIFY"}
+                      isStreaming={stream.isStreaming}
                       onQuickAnswer={handleQuickClarifyAnswer}
+                      onCancelClarify={() => {
+                        void cancelProposal();
+                      }}
                     />
 
                     {stream.error && (
@@ -455,7 +460,7 @@ export function WorkspaceShell({
                       routers={routers}
                       selectedRouter={selectedRouter}
                       onSelectRouter={setSelectedRouterId}
-                      routerLocked={stream.status === "AWAIT_CLARIFY"}
+                      routerLocked={Boolean(stream.sessionId)}
                       isCheckingRouters={isCheckingRouters}
                       isStreaming={stream.isStreaming}
                       streamingLabel={

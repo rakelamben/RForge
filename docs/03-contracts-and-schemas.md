@@ -22,26 +22,21 @@ Menjamin **RForge** adalah aplikasi web utuh (Register, Login, Logout, manajemen
   - `juri2@rforge.dev` / `rforge2026` (akun cadangan agar 2 juri dapat menguji dengan riwayat terpisah)
 - **Endpoint Auth Tunggal:** `/api/auth/[...all]` (catch-all handler resmi Better Auth untuk sign-up, sign-in, sign-out, dan get-session).
 
-### 1.2 Tabel `agent_sessions` (State Machine & Canonical State)
+### 1.2 Tabel Domain Inti: `agent_sessions`, `session_messages`, dan `change_proposals`
 
-| Kolom                 | Tipe PostgreSQL                                           | Keterangan                                                                                                                                                                                                                            |
-| --------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                | `UUID PRIMARY KEY DEFAULT gen_random_uuid()`            | ID sesi (dipakai pada tag `comment="agent:<id>"`)                                                                                                                                                                                   |
-| `user_id`           | `TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE` | Pemilik sesi (merujuk ID string tabel `user` Better Auth)                                                                                                                                                                           |
-| `title`             | `TEXT NOT NULL DEFAULT 'Sesi Baru'`                     | Judul ringkas 1 baris untuk sidebar & fitur `Ubah nama` (`PATCH /api/sessions/[id]`)                                                                                                                                                |
-| `router_target`     | `TEXT NOT NULL`                                         | ID profil router (`'chr-vps' \| 'chr-local' \| 'hap-fisik' \| 'mock'`)                                                                                                                                                                 |
-| `status`            | `TEXT NOT NULL`                                         | 11 state: `CREATED`, `INSPECTING`, `AWAIT_CLARIFY`, `PLANNING`, `VALIDATING`, `AWAIT_APPROVAL`, `APPLYING`, `VERIFYING`, `ROLLING_BACK`, `DONE`, `DONE_WITH_WARNING`, `ROLLED_BACK`, `REJECTED`, `FAILED` |
-| `brief`             | `TEXT NOT NULL`                                         | Instruksi awal teknisi                                                                                                                                                                                                                |
-| `clarify_qa`        | `JSONB`                                                 | Objek `{ pending?: ClarifyOutput, history: { question, answer }[] }` bila melewati `AWAIT_CLARIFY`                                                                                                                                                                 |
-| `router_facts`      | `JSONB`                                                 | Hasil `INSPECT` yang sudah ter-sanitasi & IP WAN ter-masking                                                                                                                                                                        |
-| `agent_answer`      | `TEXT`                                                  | Diisi jika tipe output adalah `answer` (read-only)                                                                                                                                                                                  |
-| `plan`              | `JSONB`                                                 | **Canonical State** `Plan` versi terbaru (termasuk `assumptions[]` & `unsupportedNotes[]`)                                                                                                                                |
-| `validation`        | `JSONB`                                                 | Hasil `Validator` (`valid`, `errors[]`, `highestRisk`, `requiresSecondConfirm`)                                                                                                                                             |
-| `applied_resources` | `JSONB NOT NULL DEFAULT '[]'`                           | Daftar berurutan `AppliedResourceRecord[]` (`created` \| `modified`) untuk *Ordered Rollback*                                                                                                                                 |
-| `verification`      | `JSONB`                                                 | `VerificationReport` terakhir (hasil `VERIFY` / `Re-Test`)                                                                                                                                                                      |
-| `revision_count`    | `INTEGER NOT NULL DEFAULT 0`                            | Counter revisi *Canonical State* (batas anti-spam maks 10 di demo publik)                                                                                                                                                           |
-| `created_at`        | `TIMESTAMPTZ NOT NULL DEFAULT NOW()`                    | Waktu dibuat                                                                                                                                                                                                                          |
-| `updated_at`        | `TIMESTAMPTZ NOT NULL DEFAULT NOW()`                    | Waktu diperbarui                                                                                                                                                                                                                      |
+Sesuai [ADR-009](./02-system-architecture.md#adr-009-orthogonal-3-region-state-machine-session_messages--change_proposals--run-lease--2-layer-turn-router) & [06-research-agent-state-machine.md](./06-research-agent-state-machine.md), state dibagi menjadi 3 sumbu ortogonal:
+
+1. **`agent_sessions` (Thread + Run Lease):**
+   - `id` (`UUID PK`), `user_id` (`TEXT FK -> user.id`), `title` (`TEXT`), `router_target` (`TEXT`, **immutable per sesi** — ganti router via `+ Sesi Baru`).
+   - `status` (`TEXT`, status ringkasan terderivasi untuk kompatibilitas & pengelompokan Sidebar), `active_proposal_id` (`UUID`, opsional).
+   - `active_run_id` (`UUID`), `active_run_kind` (`'READ' | 'MUTATION' | null`), `active_run_expires_at` (`TIMESTAMPTZ`, self-healing TTL: 60 dtk untuk `READ`, 180 dtk untuk `MUTATION`).
+   - Kolom proyeksi ringan (`brief`, `clarify_qa`, `router_facts`, `agent_answer`, `plan`, `validation`, `applied_resources`, `verification`, `revision_count`) tetap disinkronkan dari proposal aktif terakhir untuk akses baca cepat.
+2. **`session_messages` (Append-Only Multi-Turn Chat History):**
+   - `id` (`UUID PK`), `session_id` (`UUID FK -> agent_sessions.id ON DELETE CASCADE`), `proposal_id` (`UUID`, opsional), `role` (`'user' | 'assistant' | 'system'`), `kind` (`'user' | 'tools' | 'answer' | 'clarify' | 'plan_summary' | 'system_notice'`), `payload` (`JSONB`), `client_message_id` (`TEXT`, dedup per sesi), `created_at` (`TIMESTAMPTZ`).
+3. **`change_proposals` (0..N per Sesi — Maks 1 Aktif, Mendukung Multi-BAST):**
+   - `id` (`UUID PK`), `session_id` (`UUID FK -> agent_sessions.id ON DELETE CASCADE`), `router_target` (`TEXT`, **immutable**), `status` (`'CLARIFYING' | 'PLANNING' | 'VALIDATING' | 'AWAIT_APPROVAL' | 'APPLYING' | 'VERIFYING' | 'ROLLING_BACK' | 'DONE' | 'DONE_WITH_WARNING' | 'ROLLED_BACK' | 'REJECTED' | 'CANCELLED' | 'SUPERSEDED' | 'STALE' | 'FAILED'`).
+   - `version` (`INTEGER DEFAULT 1`, optimistic CAS saat `POST /approve` & revisi), `goal` (`TEXT`), `clarify_qa` (`JSONB`), `clarify_rounds` (`INTEGER DEFAULT 0`, maks 3), `router_facts` (`JSONB`), `facts_fingerprint` (`TEXT`, SHA-256 anti-drift), `expires_at` (`TIMESTAMPTZ`, TTL 15 menit pada `AWAIT_APPROVAL`).
+   - `plan` (`JSONB`), `validation` (`JSONB`), `applied_resources` (`JSONB DEFAULT '[]'`), `verification` (`JSONB`), `revision_count` (`INTEGER DEFAULT 0`), `apply_idempotency_key` (`TEXT`), `created_at`, `updated_at`.
 
 ### 1.3 Tabel `audit_logs` (Audit Trail Transparan)
 
@@ -272,6 +267,7 @@ interface RouterClient {
 // Seam 2: LlmGateway (GeminiLlmGateway ↔ ScriptedLlmGateway)
 // 100% vendor-agnostic: tidak ada tipe @google/genai yang bocor keluar
 interface LlmGateway {
+  classifyTurn(input: TurnClassifyInput): Promise<{ decision: TurnClassification; modelUsed: string; fallbackTriggered: boolean }>;
   inspectWithTools(input: InspectInput, toolRunner: ReadToolRunner): Promise<InspectResult>;
   decideOrPlan(input: PlanInput): Promise<{ output: AgentOutput; modelUsed: string; fallbackTriggered: boolean }>;
   revisePlanCanonical(input: CanonicalRevisionInput): Promise<{ output: PlanOutput; modelUsed: string; fallbackTriggered: boolean }>;

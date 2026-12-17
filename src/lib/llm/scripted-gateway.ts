@@ -1,4 +1,4 @@
-import type { AgentOutput } from "@/lib/agent/schemas";
+import type { AgentOutput, TurnClassification } from "@/lib/agent/schemas";
 import { withModelFallback, type ModelConfig } from "./fallback";
 import type {
   DecideInput,
@@ -8,10 +8,15 @@ import type {
   LlmGateway,
   ReadToolCall,
   ReadToolRunner,
+  TurnClassifyInput,
+  TurnClassifyResult,
 } from "./types";
 
 export interface ScriptedLlmOptions {
   inspectCalls?: ReadToolCall[];
+  classifyQueue?: Array<
+    TurnClassification | ((input: TurnClassifyInput) => TurnClassification)
+  >;
   decideQueue?: Array<AgentOutput | ((input: DecideInput) => AgentOutput)>;
   failPrimaryOnceWith?: Error;
   models?: ModelConfig;
@@ -22,11 +27,15 @@ export interface ScriptedLlmOptions {
  */
 export class ScriptedLlmGateway implements LlmGateway {
   private readonly inspectCalls: ReadToolCall[];
+  private readonly classifyQueue: Array<
+    TurnClassification | ((input: TurnClassifyInput) => TurnClassification)
+  >;
   private readonly decideQueue: Array<
     AgentOutput | ((input: DecideInput) => AgentOutput)
   >;
   private failPrimaryOnceWith?: Error;
   private readonly models: ModelConfig;
+  public readonly recordedClassifyInputs: TurnClassifyInput[] = [];
   public readonly recordedDecideInputs: DecideInput[] = [];
 
   constructor(options: ScriptedLlmOptions = {}) {
@@ -35,11 +44,46 @@ export class ScriptedLlmGateway implements LlmGateway {
       { name: "get_ip_and_dhcp", args: {} },
       { name: "get_security_and_qos", args: {} },
     ];
+    this.classifyQueue = [...(options.classifyQueue ?? [])];
     this.decideQueue = [...(options.decideQueue ?? [])];
     this.failPrimaryOnceWith = options.failPrimaryOnceWith;
     this.models = options.models ?? {
       primary: "gemini-3.8-flash",
       fallback: "gemini-3.5-flash-lite",
+    };
+  }
+
+  async classifyTurn(input: TurnClassifyInput): Promise<TurnClassifyResult> {
+    this.recordedClassifyInputs.push(input);
+    const next = this.classifyQueue.shift();
+    if (next) {
+      const decision = typeof next === "function" ? next(input) : next;
+      return {
+        decision,
+        modelUsed: this.models.fallback,
+        fallbackTriggered: false,
+      };
+    }
+
+    // Sensible default heuristic for tests that don't explicitly script classifyQueue
+    if (input.activeProposalStatus === "CLARIFYING") {
+      return {
+        decision: { intent: "clarify_answer" },
+        modelUsed: this.models.fallback,
+        fallbackTriggered: false,
+      };
+    }
+    if (input.activeProposalStatus === "AWAIT_APPROVAL") {
+      return {
+        decision: { intent: "plan_revision" },
+        modelUsed: this.models.fallback,
+        fallbackTriggered: false,
+      };
+    }
+    return {
+      decision: { intent: "read_only_diagnose" },
+      modelUsed: this.models.fallback,
+      fallbackTriggered: false,
     };
   }
 

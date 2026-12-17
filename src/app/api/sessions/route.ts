@@ -73,6 +73,7 @@ export async function POST(request: Request) {
       userId: session.user.id,
       profile,
       brief: parsed.data.brief,
+      clientMessageId: parsed.data.clientMessageId,
       routerClient,
       llmGateway,
       store,

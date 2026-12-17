@@ -29,6 +29,7 @@ export type FeedEntry =
       isRunning: boolean;
       phaseMessage: string;
     }
+  | { id: string; kind: "system_notice"; text: string }
   | { id: string; kind: "answer"; answer: AnswerOutput }
   | { id: string; kind: "clarify"; clarify: ClarifyOutput };
 
@@ -88,6 +89,11 @@ type SseAction =
     }
   | {
       type: "SSE_EVENT";
+      event: "system_notice";
+      payload: SseEventPayloadMap["system_notice"];
+    }
+  | {
+      type: "SSE_EVENT";
       event: "answer_ready";
       payload: SseEventPayloadMap["answer_ready"];
     }
@@ -101,9 +107,8 @@ type Action =
   | { type: "RESET" }
   | {
       type: "START_REQUEST";
-      userText: string;
-      isReply: boolean;
-      resetExistingFeed: boolean;
+      userText?: string;
+      includeToolsPlaceholder: boolean;
     }
   | SseAction
   | {
@@ -135,23 +140,65 @@ function updateLatestToolsEntry(
   return copy;
 }
 
+function finalizePendingToolsEntries(feed: FeedEntry[]): FeedEntry[] {
+  const result: FeedEntry[] = [];
+  for (let i = 0; i < feed.length; i++) {
+    const entry = feed[i];
+    if (entry.kind === "tools" && entry.isRunning) {
+      // Prune empty tools placeholder when 0 RouterOS tools ran (e.g. deterministic greeting/cancel)
+      if (entry.tools.length === 0) {
+        continue;
+      }
+      result.push({ ...entry, isRunning: false });
+      continue;
+    }
+    result.push(entry);
+  }
+  return result;
+}
+
+function ensureLatestRunningToolsEntry(
+  feed: FeedEntry[],
+  updater: (
+    entry: Extract<FeedEntry, { kind: "tools" }>
+  ) => Extract<FeedEntry, { kind: "tools" }>
+): FeedEntry[] {
+  const copy = [...feed];
+  for (let i = copy.length - 1; i >= 0; i--) {
+    if (copy[i].kind === "tools" && (copy[i] as Extract<FeedEntry, { kind: "tools" }>).isRunning) {
+      copy[i] = updater(copy[i] as Extract<FeedEntry, { kind: "tools" }>);
+      return copy;
+    }
+    if (copy[i].kind === "user" || copy[i].kind === "answer" || copy[i].kind === "clarify") {
+      break;
+    }
+  }
+  const fresh: Extract<FeedEntry, { kind: "tools" }> = updater({
+    id: nextId("tools"),
+    kind: "tools",
+    tools: [],
+    isRunning: true,
+    phaseMessage: "Memeriksa router...",
+  });
+  copy.push(fresh);
+  return copy;
+}
+
 function applyTerminalSessionUpdate(
   state: AgentStreamState,
   session: SessionView,
   isReadOnlyAnswer: boolean,
   newEntry: FeedEntry
 ): AgentStreamState {
-  const finishedFeed = updateLatestToolsEntry(state.feed, (e) => ({
-    ...e,
-    isRunning: false,
-  }));
+  const finishedFeed = finalizePendingToolsEntries(state.feed);
   return {
     ...state,
     sessionId: session.id,
     sessionTitle: session.title,
     status: session.status,
     previousStatusBeforeRequest: null,
-    isReadOnlyAnswer,
+    isReadOnlyAnswer:
+      isReadOnlyAnswer && session.status === "DONE" && !session.activeProposal,
     isStreaming: false,
     phaseMessage: null,
     modelUsed: session.modelUsed ?? state.modelUsed,
@@ -179,12 +226,15 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
       return INITIAL_STATE;
 
     case "START_REQUEST": {
-      const baseState = action.resetExistingFeed ? INITIAL_STATE : state;
-      const nextFeed: FeedEntry[] = [
-        ...baseState.feed,
-        { id: nextId("usr"), kind: "user", text: action.userText },
-      ];
-      if (!action.isReply) {
+      const nextFeed: FeedEntry[] = [...state.feed];
+      if (action.userText) {
+        nextFeed.push({
+          id: nextId("usr"),
+          kind: "user",
+          text: action.userText,
+        });
+      }
+      if (action.includeToolsPlaceholder) {
         nextFeed.push({
           id: nextId("tools"),
           kind: "tools",
@@ -194,13 +244,13 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         });
       }
       return {
-        ...baseState,
-        previousStatusBeforeRequest: baseState.status,
+        ...state,
+        previousStatusBeforeRequest: state.status,
         isStreaming: true,
-        status: action.isReply ? "PLANNING" : "INSPECTING",
-        phaseMessage: action.isReply
-          ? "Memproses jawaban klarifikasi..."
-          : "Memeriksa router...",
+        status: action.includeToolsPlaceholder ? "INSPECTING" : "PLANNING",
+        phaseMessage: action.includeToolsPlaceholder
+          ? "Memeriksa router..."
+          : "Memproses pesan...",
         error: null,
         lastFailedAction: null,
         feed: nextFeed,
@@ -231,7 +281,7 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         case "tool_call_started":
           return {
             ...state,
-            feed: updateLatestToolsEntry(state.feed, (entry) => ({
+            feed: ensureLatestRunningToolsEntry(state.feed, (entry) => ({
               ...entry,
               isRunning: true,
               tools: [
@@ -248,7 +298,7 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         case "tool_call_done":
           return {
             ...state,
-            feed: updateLatestToolsEntry(state.feed, (entry) => {
+            feed: ensureLatestRunningToolsEntry(state.feed, (entry) => {
               const idx = entry.tools.findIndex(
                 (t) =>
                   t.toolName === action.payload.toolName &&
@@ -270,6 +320,19 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
               }
               return { ...entry, tools };
             }),
+          };
+
+        case "system_notice":
+          return {
+            ...state,
+            feed: [
+              ...finalizePendingToolsEntries(state.feed),
+              {
+                id: nextId("sys"),
+                kind: "system_notice",
+                text: action.payload.text,
+              },
+            ],
           };
 
         case "answer_ready":
@@ -301,15 +364,17 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
             isRunning: false,
           }));
 
-      // Preserve AWAIT_CLARIFY when a reply fails (matching backend rollback to AWAIT_CLARIFY)
+      // Restore exact pre-request status (e.g. AWAIT_CLARIFY or DONE) when a follow-up/reply fails
       const recoveredStatus: AgentSessionStatus | null =
         action.failedAction.kind === "reply"
-          ? "AWAIT_CLARIFY"
+          ? state.previousStatusBeforeRequest ?? "AWAIT_CLARIFY"
           : state.previousStatusBeforeRequest ??
             (nextFeed.length > 0 && state.sessionId ? "FAILED" : null);
 
       return {
         ...state,
+        sessionId: nextFeed.length === 0 ? null : state.sessionId,
+        sessionTitle: nextFeed.length === 0 ? null : state.sessionTitle,
         isStreaming: false,
         phaseMessage: null,
         status: recoveredStatus,
@@ -325,10 +390,7 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         ...state,
         isStreaming: false,
         phaseMessage: null,
-        feed: updateLatestToolsEntry(state.feed, (e) => ({
-          ...e,
-          isRunning: false,
-        })),
+        feed: finalizePendingToolsEntries(state.feed),
       };
 
     default:
@@ -481,13 +543,10 @@ export function useAgentSessionStream() {
       brief: string,
       onSuccess?: () => void
     ): Promise<boolean> => {
-      // Starting a fresh session replaces any previous completed/failed session feed
-      const shouldResetFeed = state.feed.length > 0;
       dispatch({
         type: "START_REQUEST",
         userText: brief,
-        isReply: false,
-        resetExistingFeed: shouldResetFeed,
+        includeToolsPlaceholder: true,
       });
       return consumeStream(
         "/api/sessions",
@@ -496,21 +555,28 @@ export function useAgentSessionStream() {
         onSuccess
       );
     },
-    [consumeStream, state.feed.length]
+    [consumeStream]
   );
 
   const sendReply = React.useCallback(
-    async (message: string, onSuccess?: () => void): Promise<boolean> => {
+    async (
+      message: string,
+      onSuccess?: () => void,
+      options?: { action?: "cancel_proposal" }
+    ): Promise<boolean> => {
       if (!state.sessionId) return false;
+      const isCancel = options?.action === "cancel_proposal";
       dispatch({
         type: "START_REQUEST",
-        userText: message,
-        isReply: true,
-        resetExistingFeed: false,
+        userText: isCancel ? undefined : message,
+        includeToolsPlaceholder: false,
       });
       return consumeStream(
         `/api/sessions/${state.sessionId}/reply`,
-        { message },
+        {
+          message,
+          ...(isCancel ? { action: "cancel_proposal" } : {}),
+        },
         { kind: "reply", message },
         onSuccess
       );
@@ -518,10 +584,17 @@ export function useAgentSessionStream() {
     [consumeStream, state.sessionId]
   );
 
+  const cancelProposal = React.useCallback(async (): Promise<boolean> => {
+    return sendReply("Batalkan rencana", undefined, {
+      action: "cancel_proposal",
+    });
+  }, [sendReply]);
+
   return {
     state,
     startSession,
     sendReply,
+    cancelProposal,
     resetSession,
   };
 }

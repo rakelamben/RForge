@@ -65,7 +65,7 @@ Lima warna palet utama **digunakan khusus sebagai kombinasi aksen 3D tactile / h
 Mengadopsi gaya tombol 3D taktil presisi (*soft specular top-rim gradient stroke + dual layered drop shadow*):
 
 - **Primary 3D CTA** *(mis. `Masuk sebagai Teknisi Demo`, `Send`, `Approve & Apply` — maks 1 per layar, Von Restorff)*:
-  - **Fill:** Satin vertical gradient `#FF3314` (top) → `#E61B00` (bottom), sudut `rounded-[11px]`, tinggi minimal **`44px–48px`** (*Fitts's Law* + WCAG touch target).
+  - **Fill:** Satin vertical gradient `#FF3314` (top) → `#E61B00` (bottom), sudut `rounded-[11px]`, tinggi minimal **`44px–48px`** untuk CTA halaman utama/approval (`Masuk sebagai Teknisi Demo`, `Approve & Apply`), dan **`36px`** (`h-9 rounded-[9px] px-5 text-[13.5px]`) khusus untuk tombol `Kirim` kompak di toolbar `CommandComposer` (sesuai FigCraft Frame 2).
   - **Specular Rim Stroke (Inside `1.5px`):** Linear gradient top `#FFB3A7` (80%) → bottom `#FF1E01` (0%).
   - **Dual Shadows + Inner Highlight:** `box-shadow: 0 3px 6px rgba(145,17,0,0.27), 0 0 0 1px rgba(145,17,0,0.80), inset 0 1px 1px rgba(255,255,255,0.30)`.
   - **Teks:** Putih `#FFFFFF`, `font-bold`, minimal `14px–15px`.

@@ -1,8 +1,12 @@
 import { z } from "zod";
 import {
   ROUTER_TARGET_IDS,
+  type ActiveRunKind,
   type AgentSessionStatus,
+  type ChangeProposalStatus,
   type RouterTargetId,
+  type SessionMessageKind,
+  type SessionMessageRole,
 } from "@/db/schema";
 import type {
   PingCheckResult,
@@ -231,6 +235,33 @@ export function buildDecideResponseJsonSchema(): Record<string, unknown> {
   return jsonSchema;
 }
 
+export const TurnIntentSchema = z.enum([
+  "general_chat",
+  "clarify_answer",
+  "ask_about_plan",
+  "plan_revision",
+  "cancel_proposal",
+  "read_only_diagnose",
+  "config_change",
+]);
+
+export const TurnClassificationSchema = z.object({
+  intent: TurnIntentSchema,
+  directReply: z.string().optional(),
+  reason: z.string().optional(),
+});
+
+export type TurnClassification = z.infer<typeof TurnClassificationSchema>;
+
+export function buildTurnClassifyResponseJsonSchema(): Record<string, unknown> {
+  const jsonSchema = z.toJSONSchema(TurnClassificationSchema) as Record<
+    string,
+    unknown
+  >;
+  delete jsonSchema.$schema;
+  return jsonSchema;
+}
+
 export type AnswerFinding = z.infer<typeof AnswerFindingSchema>;
 export type AnswerOutput = z.infer<typeof AnswerOutputSchema>;
 export type ClarifyQuestion = z.infer<typeof ClarifyQuestionSchema>;
@@ -257,11 +288,14 @@ export interface ClarifyQaEntry {
 
 export const CreateSessionRequestSchema = z.object({
   routerTarget: z.enum(ROUTER_TARGET_IDS),
-  brief: z.string().trim().min(3, "Instruksi terlalu singkat.").max(2000),
+  brief: z.string().trim().min(1, "Instruksi tidak boleh kosong.").max(2000),
+  clientMessageId: z.string().trim().max(120).optional(),
 });
 
 export const ReplySessionRequestSchema = z.object({
   message: z.string().trim().min(1, "Balasan tidak boleh kosong.").max(2000),
+  action: z.enum(["cancel_proposal"]).optional(),
+  clientMessageId: z.string().trim().max(120).optional(),
 });
 
 // === 4. Typed SSE Event Protocol ===
@@ -275,6 +309,27 @@ export interface ToolCallLog {
   warnings?: string[];
 }
 
+export interface ChangeProposalView {
+  id: string;
+  routerTarget: RouterTargetId;
+  status: ChangeProposalStatus;
+  version: number;
+  goal: string;
+  clarifyRounds: number;
+  revisionCount: number;
+  factsFingerprint?: string | null;
+  expiresAt?: string | null;
+}
+
+export interface SessionMessageView {
+  id: string;
+  role: SessionMessageRole;
+  kind: SessionMessageKind;
+  payload: Record<string, unknown>;
+  proposalId?: string | null;
+  createdAt: string;
+}
+
 export interface SessionView {
   id: string;
   title: string;
@@ -284,9 +339,12 @@ export interface SessionView {
   modelUsed?: string;
   fallbackTriggered?: boolean;
   revisionCount: number;
+  activeRunKind?: ActiveRunKind | null;
+  activeProposal?: ChangeProposalView | null;
   answer?: AnswerOutput;
   clarify?: ClarifyOutput;
   clarifyQa?: ClarifyQaEntry[];
+  messages?: SessionMessageView[];
 }
 
 export type SseEventName =
@@ -294,6 +352,7 @@ export type SseEventName =
   | "phase_changed"
   | "tool_call_started"
   | "tool_call_done"
+  | "system_notice"
   | "answer_ready"
   | "clarify_needed"
   | "error";
@@ -313,6 +372,10 @@ export type SseEventPayloadMap = {
     label: string;
   };
   tool_call_done: ToolCallLog;
+  system_notice: {
+    text: string;
+    session?: SessionView;
+  };
   answer_ready: {
     session: SessionView;
     answer: AnswerOutput;

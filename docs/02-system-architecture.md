@@ -132,60 +132,59 @@ flowchart LR
 
 ---
 
-## 3. Unified State Machine (11 State Sesi)
+## 3. Orthogonal 3-Region State Machine (Thread + Change Proposal + Run Lease)
+
+> **Diperbarui (17 Des 2026) berdasarkan [06-research-agent-state-machine.md](./06-research-agent-state-machine.md):** Memisahkan siklus **Percakapan (`agent_sessions` + `session_messages`)**, **Proposal Perubahan (`change_proposals`, 0..N per sesi — mendukung banyak BAST dalam 1 thread)**, dan **Run Lease (`READ` vs `MUTATION`)** agar pesan di tengah `CLARIFYING` / `AWAIT_APPROVAL` tidak terjebak dan `router_target` tetap terkunci aman per sesi.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> CREATED
-    CREATED --> INSPECTING: POST /api/sessions
+    state "Region 1: Thread (agent_sessions + session_messages)" as THREAD {
+        [*] --> OPEN
+        OPEN --> OPEN: Turn Router (greeting / meta / read-only / new proposal)
+        OPEN --> LOCKED_MUTATION: Proposal masuk APPLYING / VERIFYING / ROLLING_BACK
+        LOCKED_MUTATION --> OPEN: Mutasi selesai + router_locks dilepas
+    }
 
-    INSPECTING --> DONE: output = answer (0 write intents)
-    INSPECTING --> AWAIT_CLARIFY: output = clarify
-    INSPECTING --> VALIDATING: output = plan
+    state "Region 2: Active Change Proposal (change_proposals)" as PROPOSAL {
+        [*] --> NONE
+        NONE --> CLARIFYING: config_change (ambigu)
+        NONE --> VALIDATING: config_change (lengkap)
+        CLARIFYING --> CLARIFYING: clarify_answer (belum lengkap, ≤3 putaran)
+        CLARIFYING --> VALIDATING: clarify_answer (lengkap)
+        CLARIFYING --> CANCELLED: cancel_proposal / tombol Batal
+        CLARIFYING --> SUPERSEDED: ganti topik penuh
 
-    AWAIT_CLARIFY --> PLANNING: POST /reply (jawaban teknisi)
-    PLANNING --> VALIDATING: Plan JSON terbentuk
+        VALIDATING --> VALIDATING: self-correct ≤2x
+        VALIDATING --> FAILED: Error berulang >2x
+        VALIDATING --> AWAIT_APPROVAL: Valid (simpan version, facts_fingerprint, expires_at 15m)
 
-    VALIDATING --> PLANNING: Validator error (self-correct ≤2x)
-    VALIDATING --> FAILED: Error berulang >2x
-    VALIDATING --> AWAIT_APPROVAL: Valid (0 konflik keras)
+        AWAIT_APPROVAL --> VALIDATING: plan_revision (Canonical State ≤10x, version++)
+        AWAIT_APPROVAL --> REJECTED: POST /reject atau cancel_proposal
+        AWAIT_APPROVAL --> SUPERSEDED: permintaan config baru
+        AWAIT_APPROVAL --> STALE: Pre-apply fingerprint berubah / TTL habis (409)
+        AWAIT_APPROVAL --> APPLYING: POST /approve (CAS version + Lock + 2nd Confirm + Fingerprint OK)
 
-    AWAIT_APPROVAL --> PLANNING: POST /reply (Canonical Revision ≤10x)
-    AWAIT_APPROVAL --> REJECTED: POST /reject
-    AWAIT_APPROVAL --> APPLYING: POST /approve (Lock + 2nd Confirm OK)
+        APPLYING --> ROLLING_BACK: Error REST / Simulasi Gagal
+        APPLYING --> VERIFYING: Semua langkah sukses
 
-    APPLYING --> ROLLING_BACK: Error REST / Simulasi Gagal
-    APPLYING --> VERIFYING: Semua langkah sukses
+        VERIFYING --> ROLLING_BACK: Hard Failure (read-back / DHCP invalid)
+        VERIFYING --> DONE_WITH_WARNING: External Warning (Ping/DNS gagal)
+        VERIFYING --> DONE: Semua tes lulus (Handover Pack / BAST)
 
-    VERIFYING --> ROLLING_BACK: Hard Failure (read-back / DHCP invalid)
-    VERIFYING --> DONE_WITH_WARNING: External Warning (Ping/DNS gagal)
-    VERIFYING --> DONE: Semua tes lulus (Handover Pack)
+        DONE_WITH_WARNING --> VERIFYING: POST /retest
+        DONE_WITH_WARNING --> ROLLING_BACK: POST /rollback (Manual)
 
-    DONE_WITH_WARNING --> VERIFYING: POST /retest
-    DONE_WITH_WARNING --> ROLLING_BACK: POST /rollback (Manual)
-
-    ROLLING_BACK --> ROLLED_BACK: Reverse Delete + Restore Snapshot selesai
-    ROLLING_BACK --> FAILED: Rollback parsial gagal (laporkan manual)
-
-    DONE --> [*]
-    DONE_WITH_WARNING --> [*]
-    ROLLED_BACK --> [*]
-    REJECTED --> [*]
-    FAILED --> [*]
+        ROLLING_BACK --> ROLLED_BACK: Reverse Delete + Restore Snapshot selesai
+        ROLLING_BACK --> FAILED: Rollback parsial gagal
+    }
 ```
 
-| State                               | Persisten di Neon? | Makna & Perilaku Pemulihan (*Disconnect Resilience*)                                                                                                                                                                                                                              |
-| ----------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CREATED` / `INSPECTING`        | Ya                 | Sesi dibuat; `LlmGateway` memanggil 4 *grouped read tools* dan menyimpan `router_facts`.                                                                                                                                                                                      |
-| `AWAIT_CLARIFY`                   | Ya                 | Jeda aman (stateless); menunggu teknisi menjawab 1–3 pertanyaan klarifikasi.                                                                                                                                                                                                       |
-| `PLANNING` / `VALIDATING`       | Ya                 | `LlmGateway` menyusun `Plan` JSON lalu `Validator` memeriksa aturan keselamatan (maks 2x self-correction).                                                                                                                                                                    |
-| `AWAIT_APPROVAL`                  | Ya                 | **Gerbang HITL utama.** Teknisi meninjau *diff*, bisa revisi via *Canonical State* (≤10x), *Reject*, atau *Approve*.                                                                                                                                                 |
-| `APPLYING`                        | Ya                 | `router_locks` aktif. Setiap langkah `PUT/PATCH` langsung menyimpan `.id` / snapshot ke `applied_resources` di Neon. **Bila browser refresh/putus, server tetap menuntaskan eksekusi/rollback hingga aman, lalu UI memulihkan state via `GET /api/sessions/[id]`.** |
-| `VERIFYING`                       | Ya                 | Menjalankan *read-back*, cek `running=true`, DHCP valid, DNS, dan `POST /rest/ping`.                                                                                                                                                                                          |
-| `ROLLING_BACK` → `ROLLED_BACK` | Ya                 | Menghapus objek `created` dalam *Reverse Dependency Order* dan memulihkan snapshot `modified` (`/ip/dns`, WiFi master), lalu melepas `router_locks`.                                                                                                                      |
-| `DONE_WITH_WARNING`               | Ya                 | Konfigurasi valid tetapi ping/DNS eksternal bermasalah; menampilkan tombol **Re-Test** & **Rollback Manual**.                                                                                                                                                           |
-| `DONE`                            | Ya                 | Selesai sukses (baik dari `answer` read-only maupun selesai `VERIFY` lengkap dengan **Handover Pack / BAST**).                                                                                                                                                            |
-| `REJECTED` / `FAILED`           | Ya                 | Dibatalkan teknisi atau gagal terkelola dengan pesan diagnostik ramah.                                                                                                                                                                                                              |
+| Sumbu / Komponen | Persisten di Neon? | Makna & Perilaku Pemulihan (*Disconnect & Edge-Case Resilience*) |
+| --- | --- | --- |
+| **Thread (`agent_sessions` + `session_messages`)** | Ya | Terikat permanen pada 1 `router_target` (ganti router via `+ Sesi Baru`). Menyimpan seluruh riwayat chat multi-turn secara append-only (`user`, `tools`, `answer`, `clarify`, `system_notice`) agar 100% utuh saat browser refresh atau dibuka dari Sidebar. |
+| **Run Lease (`active_run_id`, `active_run_kind`, `active_run_expires_at`)** | Ya | Memisahkan `READ` (TTL 60 dtk, batal aman via `AbortSignal` & self-healing jika putus) dari `MUTATION` (TTL 180 dtk, `409 Conflict` untuk request paralel, tidak dihentikan oleh putusnya SSE browser). |
+| **Pre-Flight Turn Router (2 Lapis)** | Stateless | Lapis 1 (0 LLM call): tangkap sapaan murni & kata batal instan. Lapis 2 (classifier ringan): bedakan `general_chat`, `clarify_answer`, `ask_about_plan`, `plan_revision`, `cancel_proposal`, `read_only_diagnose`, `config_change` sebelum `INSPECT`. |
+| **Proposal (`change_proposals`)** | Ya | 0..N per sesi (maks 1 aktif; sesi yang sama bisa menghasilkan beberapa BAST bersih). Membawa `version` (optimistic CAS), `facts_fingerprint` (SHA-256 anti-drift), `expires_at` (TTL 15 mnt), `apply_idempotency_key`, `plan`, `validation`, `applied_resources`, dan `verification`. |
 
 ---
 
@@ -367,6 +366,12 @@ sequenceDiagram
 - **Keputusan:** Menyediakan *1-Click Bootstrap Script Generator* di versi web v1 disertai informasi jujur bahwa web tidak mendukung auto-scan LAN (MNDP), serta tidak membuka endpoint SSH ke IP input user di server publik.
 - **Alasan:** Paket UDP Broadcast (MNDP port 5678) tidak bisa melintasi router internet ke cloud, dan form SSH pada server publik membuka risiko SSRF/abuse.
 - **Konsekuensi:** Semua fitur pada deployment Vercel 100% bisa diuji juri tanpa tombol mati; *MNDP Auto-Discovery + SSH Auto-Bootstrap* menjadi roadmap jelas untuk Desktop App (Electron/Tauri).
+
+### ADR-009: Orthogonal 3-Region State Machine (`session_messages` + `change_proposals` + Run Lease) & 2-Layer Turn Router
+
+- **Keputusan:** Memisahkan **Thread Chat** (`agent_sessions` + append-only `session_messages`), **Proposal Perubahan** (`change_proposals` dengan `version`, `facts_fingerprint`, TTL 15 menit, mendukung beberapa BAST dalam 1 sesi), dan **Run Lease** (`READ` self-healing vs `MUTATION` strict `409`), dipadukan dengan **2-Layer Pre-Flight Turn Router** sebelum `INSPECT`, serta menjaga `router_target` tetap terkunci per sesi (pola workspace Antigravity).
+- **Alasan:** Model 1-kolom status datar menjebak pengguna di tengah `AWAIT_CLARIFY` / `AWAIT_APPROVAL` saat menyapa, bertanya meta, atau ganti topik; kehilangan riwayat multi-turn saat reload; dan rentan terhadap *router state drift* antara `INSPECT` dan `APPLY`. Lihat detail riset sumber primer di [06-research-agent-state-machine.md](./06-research-agent-state-machine.md).
+- **Konsekuensi:** Tambahan 2 tabel ringan di Neon (`session_messages`, `change_proposals`), tanpa perlu Redis/queue tambahan di v1.
 
 ---
 

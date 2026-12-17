@@ -326,12 +326,12 @@ export function CommandComposer({
             <span className="hidden text-xs text-faint-ink sm:inline">
               Enter untuk kirim
             </span>
-            {/* Primary 3D CTA: WCAG 44px touch target & 14px bold text */}
+            {/* Primary 3D CTA: compact 36px toolbar size matching FigCraft Frame 2 */}
             <Button
               type="submit"
               variant="forgePrimary"
               disabled={!canSend}
-              className="h-11 px-5 text-sm"
+              className="h-9 rounded-[9px] px-5 text-[13.5px]"
             >
               {isStreaming ? (
                 <>

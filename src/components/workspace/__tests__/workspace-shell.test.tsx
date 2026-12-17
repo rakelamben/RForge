@@ -72,10 +72,9 @@ describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
       screen.queryByLabelText(/Panel artifact konfigurasi/i)
     ).not.toBeInTheDocument();
 
-    // Primary 3D CTA meets 44px height (h-11) & 14px text (text-sm)
+    // Primary 3D CTA matches compact FigCraft Frame 2 toolbar size (h-9)
     const sendBtn = screen.getByRole("button", { name: /^Kirim$/i });
-    expect(sendBtn.className).toContain("h-11");
-    expect(sendBtn.className).toContain("text-sm");
+    expect(sendBtn.className).toContain("h-9");
 
     // Muted + upload button must be disabled in v1
     const attachBtn = screen.getByRole("button", {
@@ -392,5 +391,127 @@ describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
     });
     expect(dockedTextarea.value).toBe("Tamu 5M/5M");
     expect(screen.getByText("Menunggu klarifikasi")).toBeInTheDocument();
+  });
+
+  it("preserves prior prompts and AI responses across multi-turn follow-ups in the same session", async () => {
+    const encoder = new TextEncoder();
+
+    // Turn 1: initial read-only answer -> POST /api/sessions
+    const turn1Stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: session_created\ndata: ${JSON.stringify({ sessionId: "s-multi", status: "INSPECTING", title: "Cek port kosong" })}\n\n` +
+              `event: answer_ready\ndata: ${JSON.stringify({
+                session: {
+                  id: "s-multi",
+                  title: "Cek port kosong",
+                  routerTarget: "chr-local",
+                  status: "DONE",
+                  brief: "Cek port kosong",
+                  revisionCount: 0,
+                },
+                answer: {
+                  type: "answer",
+                  summary: "Respon pertama: ether3 tersedia kosong.",
+                  findings: [],
+                  recommendations: [],
+                },
+              })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+
+    // Turn 2: follow-up in SAME session -> POST /api/sessions/s-multi/reply
+    const turn2Stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: answer_ready\ndata: ${JSON.stringify({
+              session: {
+                id: "s-multi",
+                title: "Cek port kosong",
+                routerTarget: "chr-local",
+                status: "DONE",
+                brief: "Cek port kosong",
+                revisionCount: 0,
+              },
+              answer: {
+                type: "answer",
+                summary: "Respon kedua: telnet dan ftp saat ini aktif.",
+                findings: [],
+                recommendations: [],
+              },
+            })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(turn1Stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(turn2Stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    // Send Turn 1
+    const textarea1 = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    });
+    fireEvent.change(textarea1, { target: { value: "Cek port kosong" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Respon pertama: ether3 tersedia kosong\./i)
+      ).toBeInTheDocument();
+    });
+
+    // Send Turn 2 follow-up in the SAME session
+    const textarea2 = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    });
+    fireEvent.change(textarea2, {
+      target: { value: "Apakah telnet juga aktif?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Respon kedua: telnet dan ftp saat ini aktif\./i)
+      ).toBeInTheDocument();
+    });
+
+    // Both Turn 1 AND Turn 2 prompts & responses remain visible chronologically
+    expect(
+      screen.getByText(/Respon pertama: ether3 tersedia kosong\./i)
+    ).toBeInTheDocument();
+    expect(screen.getByText("Apakah telnet juga aktif?")).toBeInTheDocument();
+    // Turn 2 called /api/sessions/s-multi/reply (NOT a new /api/sessions)
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      "/api/sessions/s-multi/reply",
+      expect.objectContaining({ method: "POST" })
+    );
   });
 });

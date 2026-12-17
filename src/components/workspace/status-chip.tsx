@@ -62,6 +62,14 @@ const STATUS_META: Partial<
     label: "Ditolak",
     tone: "neutral",
   },
+  CANCELLED: {
+    label: "Dibatalkan",
+    tone: "neutral",
+  },
+  STALE: {
+    label: "Perlu periksa ulang",
+    tone: "amber",
+  },
   FAILED: {
     label: "Gagal",
     tone: "risk",

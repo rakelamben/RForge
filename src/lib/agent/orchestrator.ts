@@ -1,21 +1,37 @@
 import type { AuditPhase } from "@/db/schema";
 import type { RouterClient, RouterProfile } from "@/lib/router/types";
 import type { LlmGateway } from "@/lib/llm/types";
+import {
+  computeFactsFingerprint,
+  MAX_CLARIFY_ROUNDS,
+  MUTATION_PROPOSAL_STATUSES,
+  PROPOSAL_APPROVAL_TTL_MS,
+  proposalStatusToSessionStatus,
+  READ_RUN_LEASE_TTL_MS,
+} from "./facts-fingerprint";
 import { createRouterReadToolRunner } from "./read-tools";
 import {
   parseStoredAnswer,
   serializeAnswer,
   type SessionStore,
   type StoredClarifyState,
+  type StoredProposalRecord,
   type StoredSessionRecord,
 } from "./session-store";
 import type { SseEmitter } from "./sse";
+import {
+  hasStrongNetworkActionHint,
+  matchDeterministicTurnRoute,
+  type TurnIntent,
+} from "./turn-router";
 import type {
   AgentOutput,
   AnswerOutput,
+  ChangeProposalView,
   ClarifyQaEntry,
   RouterFacts,
   SessionView,
+  ToolCallLog,
 } from "./schemas";
 
 export function deriveSessionTitle(brief: string): string {
@@ -24,10 +40,32 @@ export function deriveSessionTitle(brief: string): string {
   return `${clean.slice(0, 49).trimEnd()}...`;
 }
 
+function toProposalView(
+  proposal: StoredProposalRecord | null | undefined
+): ChangeProposalView | null {
+  if (!proposal) return null;
+  return {
+    id: proposal.id,
+    routerTarget: proposal.routerTarget,
+    status: proposal.status,
+    version: proposal.version,
+    goal: proposal.goal,
+    clarifyRounds: proposal.clarifyRounds,
+    revisionCount: proposal.revisionCount,
+    factsFingerprint: proposal.factsFingerprint,
+    expiresAt: proposal.expiresAt ? proposal.expiresAt.toISOString() : null,
+  };
+}
+
 function toSessionView(
   record: StoredSessionRecord,
-  meta?: { modelUsed?: string; fallbackTriggered?: boolean }
+  meta?: {
+    modelUsed?: string;
+    fallbackTriggered?: boolean;
+    activeProposal?: StoredProposalRecord | null;
+  }
 ): SessionView {
+  const activeProposal = meta?.activeProposal ?? null;
   return {
     id: record.id,
     title: record.title,
@@ -36,10 +74,14 @@ function toSessionView(
     brief: record.brief,
     modelUsed: meta?.modelUsed,
     fallbackTriggered: meta?.fallbackTriggered,
-    revisionCount: record.revisionCount,
+    revisionCount: activeProposal?.revisionCount ?? record.revisionCount,
+    activeRunKind: record.activeRunKind,
+    activeProposal: toProposalView(activeProposal),
     answer: parseStoredAnswer(record.agentAnswer),
-    clarify: record.clarifyQa?.pending,
-    clarifyQa: record.clarifyQa?.history,
+    clarify:
+      activeProposal?.clarifyQa?.pending ?? record.clarifyQa?.pending,
+    clarifyQa:
+      activeProposal?.clarifyQa?.history ?? record.clarifyQa?.history,
   };
 }
 
@@ -81,22 +123,182 @@ function toFriendlyOrchestratorError(err: unknown): {
   };
 }
 
+async function emitDirectAnswer(params: {
+  session: StoredSessionRecord;
+  activeProposal: StoredProposalRecord | null;
+  summary: string;
+  modelUsed?: string;
+  fallbackTriggered?: boolean;
+  store: SessionStore;
+  emit: SseEmitter;
+  targetStatus?: StoredSessionRecord["status"];
+}): Promise<StoredSessionRecord> {
+  const answer: AnswerOutput = {
+    type: "answer",
+    summary: params.summary,
+    findings: [],
+    recommendations: [],
+  };
+
+  const nextStatus =
+    params.targetStatus ??
+    (params.activeProposal
+      ? proposalStatusToSessionStatus(params.activeProposal.status)
+      : "DONE");
+
+  await params.store.appendMessage({
+    sessionId: params.session.id,
+    proposalId: params.activeProposal?.id ?? null,
+    role: "assistant",
+    kind: "answer",
+    payload: { answer },
+  });
+
+  const updated = await params.store.updateSession(params.session.id, {
+    status: nextStatus,
+    agentAnswer: serializeAnswer(answer),
+  });
+
+  params.emit("answer_ready", {
+    session: toSessionView(updated, {
+      modelUsed: params.modelUsed,
+      fallbackTriggered: params.fallbackTriggered,
+      activeProposal: params.activeProposal,
+    }),
+    answer,
+  });
+
+  return updated;
+}
+
+async function runInspectPhase(params: {
+  sessionId: string;
+  brief: string;
+  profile: RouterProfile;
+  routerClient: RouterClient;
+  llmGateway: LlmGateway;
+  store: SessionStore;
+  emit: SseEmitter;
+  phaseMessage: string;
+  proposalId?: string | null;
+}): Promise<{
+  facts: RouterFacts;
+  fingerprint: string;
+  toolCallsExecuted: number;
+  modelUsed: string;
+  fallbackTriggered: boolean;
+}> {
+  params.emit("phase_changed", {
+    phase: "INSPECTING",
+    message: params.phaseMessage,
+  });
+
+  const pendingAudits: Array<Promise<void>> = [];
+  const completedTools: ToolCallLog[] = [];
+
+  const toolRunner = createRouterReadToolRunner(params.routerClient, {
+    onStart: (toolName, label) => {
+      params.emit("tool_call_started", { toolName, label });
+    },
+    onDone: (result, label) => {
+      const log: ToolCallLog = {
+        toolName: result.toolName,
+        label,
+        summary: result.summary,
+        durationMs: result.durationMs,
+        status: result.status,
+        warnings: result.warnings,
+      };
+      completedTools.push(log);
+      params.emit("tool_call_done", log);
+      pendingAudits.push(
+        params.store.appendAuditLog({
+          sessionId: params.sessionId,
+          phase: "INSPECT",
+          toolName: result.toolName,
+          summary: result.summary,
+          payload: {
+            durationMs: result.durationMs,
+            warnings: result.warnings ?? [],
+          },
+          status: result.status,
+        })
+      );
+    },
+  });
+
+  try {
+    const inspectResult = await params.llmGateway.inspectWithTools(
+      {
+        brief: params.brief,
+        routerLabel: params.profile.label,
+        hasWifi: params.profile.hasWifi,
+        protectedInterfaces: params.profile.protectedInterfaces,
+      },
+      toolRunner
+    );
+
+    await Promise.allSettled(pendingAudits);
+
+    if (completedTools.length > 0) {
+      await params.store.appendMessage({
+        sessionId: params.sessionId,
+        proposalId: params.proposalId ?? null,
+        role: "assistant",
+        kind: "tools",
+        payload: { tools: completedTools },
+      });
+    }
+
+    await params.store.appendAuditLog({
+      sessionId: params.sessionId,
+      phase: "INSPECT",
+      toolName: "llm_inspect",
+      modelUsed: inspectResult.modelUsed,
+      fallbackTriggered: inspectResult.fallbackTriggered,
+      summary: `Inspeksi selesai (${inspectResult.toolCallsExecuted} tool baca).`,
+      status: "ok",
+    });
+
+    return {
+      facts: inspectResult.facts,
+      fingerprint: computeFactsFingerprint(inspectResult.facts),
+      toolCallsExecuted: inspectResult.toolCallsExecuted,
+      modelUsed: inspectResult.modelUsed,
+      fallbackTriggered: inspectResult.fallbackTriggered,
+    };
+  } catch (err) {
+    await Promise.allSettled(pendingAudits);
+    throw err;
+  }
+}
+
 async function finalizeDecisionOutput(params: {
   session: StoredSessionRecord;
+  profile: RouterProfile;
+  goal: string;
+  facts: RouterFacts;
+  factsFingerprint: string;
   output: AgentOutput;
   decideModelUsed: string;
   decideFallbackTriggered: boolean;
   store: SessionStore;
   emit: SseEmitter;
+  existingProposal?: StoredProposalRecord | null;
   existingClarifyHistory?: ClarifyQaEntry[];
 }): Promise<StoredSessionRecord> {
   const {
     session,
+    profile,
+    goal,
+    facts,
+    factsFingerprint,
     output,
     decideModelUsed,
     decideFallbackTriggered,
     store,
     emit,
+    existingProposal = null,
     existingClarifyHistory = [],
   } = params;
 
@@ -117,9 +319,20 @@ async function finalizeDecisionOutput(params: {
   });
 
   if (output.type === "answer") {
+    if (existingProposal && existingProposal.status === "CLARIFYING") {
+      await store.updateProposal(existingProposal.id, { status: "DONE" });
+    }
+    await store.appendMessage({
+      sessionId: session.id,
+      proposalId: existingProposal?.id ?? null,
+      role: "assistant",
+      kind: "answer",
+      payload: { answer: output },
+    });
     const updated = await store.updateSession(session.id, {
       status: "DONE",
       agentAnswer: serializeAnswer(output),
+      routerFacts: facts,
       clarifyQa:
         existingClarifyHistory.length > 0
           ? { history: existingClarifyHistory }
@@ -129,6 +342,7 @@ async function finalizeDecisionOutput(params: {
       session: toSessionView(updated, {
         modelUsed: decideModelUsed,
         fallbackTriggered: decideFallbackTriggered,
+        activeProposal: null,
       }),
       answer: output,
     });
@@ -140,14 +354,45 @@ async function finalizeDecisionOutput(params: {
       pending: output,
       history: existingClarifyHistory,
     };
+
+    const proposal = existingProposal
+      ? await store.updateProposal(existingProposal.id, {
+          status: "CLARIFYING",
+          clarifyQa: nextClarify,
+          clarifyRounds: existingProposal.clarifyRounds + 1,
+          routerFacts: facts,
+          factsFingerprint,
+        })
+      : await store.createProposal({
+          sessionId: session.id,
+          routerTarget: profile.id,
+          status: "CLARIFYING",
+          goal,
+          clarifyQa: nextClarify,
+          clarifyRounds: 1,
+          routerFacts: facts,
+          factsFingerprint,
+        });
+
+    await store.appendMessage({
+      sessionId: session.id,
+      proposalId: proposal.id,
+      role: "assistant",
+      kind: "clarify",
+      payload: { clarify: output },
+    });
+
     const updated = await store.updateSession(session.id, {
       status: "AWAIT_CLARIFY",
+      activeProposalId: proposal.id,
+      routerFacts: facts,
       clarifyQa: nextClarify,
     });
     emit("clarify_needed", {
       session: toSessionView(updated, {
         modelUsed: decideModelUsed,
         fallbackTriggered: decideFallbackTriggered,
+        activeProposal: proposal,
       }),
       clarify: output,
     });
@@ -155,7 +400,26 @@ async function finalizeDecisionOutput(params: {
   }
 
   // Per docs/04-agent-safety-and-eval.md §2: NEVER enter AWAIT_APPROVAL without
-  // the 9-rule deterministic Validator (wired in Ticket 04). Present safe read-only summary.
+  // the 9-rule deterministic Validator (wired in Ticket 04). Present safe read-only draft summary.
+  const draftProposal = existingProposal
+    ? await store.updateProposal(existingProposal.id, {
+        status: "DONE",
+        plan: output,
+        routerFacts: facts,
+        factsFingerprint,
+        expiresAt: new Date(Date.now() + PROPOSAL_APPROVAL_TTL_MS),
+      })
+    : await store.createProposal({
+        sessionId: session.id,
+        routerTarget: profile.id,
+        status: "DONE",
+        goal,
+        plan: output,
+        routerFacts: facts,
+        factsFingerprint,
+        expiresAt: new Date(Date.now() + PROPOSAL_APPROVAL_TTL_MS),
+      });
+
   const draftAnswer: AnswerOutput = {
     type: "answer",
     summary: output.summary,
@@ -171,9 +435,20 @@ async function finalizeDecisionOutput(params: {
     ],
   };
 
+  await store.appendMessage({
+    sessionId: session.id,
+    proposalId: draftProposal.id,
+    role: "assistant",
+    kind: "answer",
+    payload: { answer: draftAnswer },
+  });
+
   const updated = await store.updateSession(session.id, {
     status: "DONE",
+    activeProposalId: null,
     agentAnswer: serializeAnswer(draftAnswer),
+    routerFacts: facts,
+    plan: output,
     clarifyQa:
       existingClarifyHistory.length > 0
         ? { history: existingClarifyHistory }
@@ -183,6 +458,7 @@ async function finalizeDecisionOutput(params: {
     session: toSessionView(updated, {
       modelUsed: decideModelUsed,
       fallbackTriggered: decideFallbackTriggered,
+      activeProposal: null,
     }),
     answer: draftAnswer,
   });
@@ -193,13 +469,22 @@ export async function runInspectAndDecide(params: {
   userId: string;
   profile: RouterProfile;
   brief: string;
+  clientMessageId?: string;
   routerClient: RouterClient;
   llmGateway: LlmGateway;
   store: SessionStore;
   emit: SseEmitter;
 }): Promise<StoredSessionRecord> {
-  const { userId, profile, brief, routerClient, llmGateway, store, emit } =
-    params;
+  const {
+    userId,
+    profile,
+    brief,
+    clientMessageId,
+    routerClient,
+    llmGateway,
+    store,
+    emit,
+  } = params;
 
   const title = deriveSessionTitle(brief);
   const session = await store.createSession({
@@ -207,78 +492,110 @@ export async function runInspectAndDecide(params: {
     title,
     routerTarget: profile.id,
     brief,
-    status: "INSPECTING",
+    status: "CREATED",
+  });
+
+  const lease = await store.acquireRunLease(
+    session.id,
+    "READ",
+    READ_RUN_LEASE_TTL_MS
+  );
+
+  await store.appendMessage({
+    sessionId: session.id,
+    role: "user",
+    kind: "user",
+    payload: { text: brief },
+    clientMessageId: clientMessageId ?? null,
   });
 
   emit("session_created", {
     sessionId: session.id,
-    status: "INSPECTING",
+    status: "CREATED",
     title: session.title,
   });
-  emit("phase_changed", {
-    phase: "INSPECTING",
-    message: "Memeriksa kondisi router secara baca-saja...",
-  });
 
-  const pendingAudits: Array<Promise<void>> = [];
-  let currentPhase: AuditPhase = "INSPECT";
+  let currentPhase: AuditPhase = "ROUTE";
 
   try {
-    const toolRunner = createRouterReadToolRunner(routerClient, {
-      onStart: (toolName, label) => {
-        emit("tool_call_started", { toolName, label });
-      },
-      onDone: (result, label) => {
-        emit("tool_call_done", {
-          toolName: result.toolName,
-          label,
-          summary: result.summary,
-          durationMs: result.durationMs,
-          status: result.status,
-          warnings: result.warnings,
-        });
-        pendingAudits.push(
-          store.appendAuditLog({
-            sessionId: session.id,
-            phase: "INSPECT",
-            toolName: result.toolName,
-            summary: result.summary,
-            payload: {
-              durationMs: result.durationMs,
-              warnings: result.warnings ?? [],
-            },
-            status: result.status,
-          })
-        );
-      },
+    // Layer 1: Deterministic Turn Router (0 LLM calls, 0 RouterOS calls)
+    const deterministic = matchDeterministicTurnRoute(brief, {
+      activeProposalStatus: null,
+      routerLabel: profile.label,
     });
 
-    const inspectResult = await llmGateway.inspectWithTools(
-      {
-        brief,
+    if (deterministic && deterministic.directReply) {
+      await store.appendAuditLog({
+        sessionId: session.id,
+        phase: "ROUTE",
+        toolName: "turn_router_deterministic",
+        summary: `Rute deterministik: ${deterministic.intent} (0 tool call, 0 LLM call).`,
+        payload: { intent: deterministic.intent },
+        status: "ok",
+      });
+      return await emitDirectAnswer({
+        session,
+        activeProposal: null,
+        summary: deterministic.directReply,
+        store,
+        emit,
+        targetStatus: "DONE",
+      });
+    }
+
+    // Layer 2: Lightweight LLM classifier ONLY when message has no clear network keyword
+    if (!hasStrongNetworkActionHint(brief)) {
+      const classified = await llmGateway.classifyTurn({
+        message: brief,
         routerLabel: profile.label,
-        hasWifi: profile.hasWifi,
-        protectedInterfaces: profile.protectedInterfaces,
-      },
-      toolRunner
-    );
+        activeProposalStatus: null,
+      });
 
-    await Promise.allSettled(pendingAudits);
+      await store.appendAuditLog({
+        sessionId: session.id,
+        phase: "ROUTE",
+        toolName: "turn_router_llm",
+        modelUsed: classified.modelUsed,
+        fallbackTriggered: classified.fallbackTriggered,
+        summary: `Turn Router: ${classified.decision.intent}.`,
+        payload: { intent: classified.decision.intent },
+        status: "ok",
+      });
 
-    await store.appendAuditLog({
+      if (
+        classified.decision.intent === "general_chat" &&
+        classified.decision.directReply
+      ) {
+        return await emitDirectAnswer({
+          session,
+          activeProposal: null,
+          summary: classified.decision.directReply,
+          modelUsed: classified.modelUsed,
+          fallbackTriggered: classified.fallbackTriggered,
+          store,
+          emit,
+          targetStatus: "DONE",
+        });
+      }
+    }
+
+    currentPhase = "INSPECT";
+    await store.updateSession(session.id, { status: "INSPECTING" });
+    const inspected = await runInspectPhase({
       sessionId: session.id,
-      phase: "INSPECT",
-      toolName: "llm_inspect",
-      modelUsed: inspectResult.modelUsed,
-      fallbackTriggered: inspectResult.fallbackTriggered,
-      summary: `Inspeksi selesai (${inspectResult.toolCallsExecuted} tool baca).`,
-      status: "ok",
+      brief,
+      profile,
+      routerClient,
+      llmGateway,
+      store,
+      emit,
+      phaseMessage: "Memeriksa kondisi router secara baca-saja...",
     });
 
     currentPhase = "PLAN";
     await store.updateSession(session.id, {
       status: "PLANNING",
-      routerFacts: inspectResult.facts,
+      routerFacts: inspected.facts,
     });
     emit("phase_changed", {
       phase: "PLANNING",
@@ -288,11 +605,15 @@ export async function runInspectAndDecide(params: {
     const decideResult = await llmGateway.decideOrPlan({
       brief,
       routerLabel: profile.label,
-      facts: inspectResult.facts,
+      facts: inspected.facts,
     });
 
     return await finalizeDecisionOutput({
       session,
+      profile,
+      goal: brief,
+      facts: inspected.facts,
+      factsFingerprint: inspected.fingerprint,
       output: decideResult.output,
       decideModelUsed: decideResult.modelUsed,
       decideFallbackTriggered: decideResult.fallbackTriggered,
@@ -300,7 +621,6 @@ export async function runInspectAndDecide(params: {
       emit,
     });
   } catch (err) {
-    await Promise.allSettled(pendingAudits);
     const friendly = toFriendlyOrchestratorError(err);
     await store.updateSession(session.id, { status: "FAILED" });
     await store.appendAuditLog({
@@ -313,74 +633,438 @@ export async function runInspectAndDecide(params: {
     });
     emit("error", friendly);
     return (await store.getSessionByIdForUser(session.id, userId)) ?? session;
+  } finally {
+    if (lease.acquired && lease.runId) {
+      await store.releaseRunLease(session.id, lease.runId);
+    }
   }
 }
 
-export async function runClarifyReply(params: {
+export async function runSessionTurn(params: {
   session: StoredSessionRecord;
-  profileLabel: string;
+  profile: RouterProfile;
   message: string;
+  action?: "cancel_proposal";
+  clientMessageId?: string;
+  routerClient?: RouterClient;
   llmGateway: LlmGateway;
   store: SessionStore;
   emit: SseEmitter;
 }): Promise<StoredSessionRecord> {
-  const { session, profileLabel, message, llmGateway, store, emit } = params;
+  const {
+    session,
+    profile,
+    message,
+    action,
+    clientMessageId,
+    routerClient,
+    llmGateway,
+    store,
+    emit,
+  } = params;
 
-  const existingHistory = session.clarifyQa?.history ?? [];
-  const pendingQuestions = session.clarifyQa?.pending?.questions ?? [];
-  const combinedQuestion =
-    pendingQuestions.length > 0
-      ? pendingQuestions.map((q) => q.question).join(" | ")
-      : "Klarifikasi lanjutan";
+  const lease = await store.acquireRunLease(
+    session.id,
+    "READ",
+    READ_RUN_LEASE_TTL_MS
+  );
+  if (!lease.acquired) {
+    emit("error", {
+      code: "SESSION_BUSY",
+      message:
+        lease.conflictingKind === "MUTATION"
+          ? "Konfigurasi sedang diterapkan ke router. Tunggu hingga selesai sebelum mengirim pesan."
+          : "Permintaan sebelumnya masih diproses. Tunggu sebentar lalu coba lagi.",
+    });
+    return session;
+  }
 
-  const nextHistory: ClarifyQaEntry[] = [
-    ...existingHistory,
-    { question: combinedQuestion, answer: message },
-  ];
-
-  await store.updateSession(session.id, {
-    status: "PLANNING",
-    clarifyQa: { history: nextHistory },
-  });
-
-  emit("phase_changed", {
-    phase: "PLANNING",
-    message: "Memproses jawaban klarifikasi...",
-  });
+  const previousStatus = session.status;
+  let currentPhase: AuditPhase = "ROUTE";
 
   try {
-    const facts: RouterFacts = session.routerFacts ?? {};
+    const activeProposal = await store.getActiveProposalForSession(session.id);
+
+    if (
+      activeProposal &&
+      MUTATION_PROPOSAL_STATUSES.has(activeProposal.status)
+    ) {
+      emit("error", {
+        code: "MUTATION_IN_PROGRESS",
+        message:
+          "Konfigurasi sedang berjalan di router. Tunggu proses selesai sebelum mengirim pesan baru.",
+      });
+      return session;
+    }
+
+    if (action !== "cancel_proposal") {
+      await store.appendMessage({
+        sessionId: session.id,
+        proposalId: activeProposal?.id ?? null,
+        role: "user",
+        kind: "user",
+        payload: { text: message },
+        clientMessageId: clientMessageId ?? null,
+      });
+    }
+
+    const activeStatus = activeProposal?.status ?? null;
+
+    // Layer 1: Deterministic Turn Router (0 LLM calls, 0 RouterOS calls)
+    const deterministic = matchDeterministicTurnRoute(
+      message,
+      {
+        activeProposalStatus: activeStatus,
+        routerLabel: profile.label,
+      },
+      action
+    );
+
+    let routedIntent: TurnIntent;
+    let directReply: string | undefined;
+    let routeModelUsed: string | undefined;
+    let routeFallbackTriggered = false;
+
+    if (deterministic) {
+      routedIntent = deterministic.intent;
+      directReply = deterministic.directReply;
+      await store.appendAuditLog({
+        sessionId: session.id,
+        phase: "ROUTE",
+        toolName: "turn_router_deterministic",
+        summary: `Rute deterministik: ${routedIntent} (0 tool call, 0 LLM call).`,
+        payload: { intent: routedIntent, activeProposalStatus: activeStatus },
+        status: "ok",
+      });
+    } else if (
+      activeStatus === "CLARIFYING" ||
+      activeStatus === "AWAIT_APPROVAL" ||
+      !hasStrongNetworkActionHint(message)
+    ) {
+      // Layer 2: Lightweight LLM classifier when paused on a proposal or non-technical message
+      const classified = await llmGateway.classifyTurn({
+        message,
+        routerLabel: profile.label,
+        activeProposalStatus: activeStatus,
+        activeProposalGoal: activeProposal?.goal,
+        pendingClarify: activeProposal?.clarifyQa?.pending,
+        currentPlan: activeProposal?.plan,
+        routerFacts: activeProposal?.routerFacts ?? session.routerFacts,
+      });
+
+      routedIntent = classified.decision.intent;
+      directReply = classified.decision.directReply;
+      routeModelUsed = classified.modelUsed;
+      routeFallbackTriggered = classified.fallbackTriggered;
+
+      await store.appendAuditLog({
+        sessionId: session.id,
+        phase: "ROUTE",
+        toolName: "turn_router_llm",
+        modelUsed: classified.modelUsed,
+        fallbackTriggered: classified.fallbackTriggered,
+        summary: `Turn Router: ${routedIntent}.`,
+        payload: { intent: routedIntent, activeProposalStatus: activeStatus },
+        status: "ok",
+      });
+    } else {
+      routedIntent = "read_only_diagnose";
+    }
+
+    // === Branch 1: General chat / greeting / concept question (0 RouterOS calls; preserves active proposal!) ===
+    if (routedIntent === "general_chat") {
+      return await emitDirectAnswer({
+        session,
+        activeProposal,
+        summary:
+          directReply ??
+          `Halo! RForge siap membantu pada ${profile.label}. Tulis kebutuhan jaringan atau pertanyaan tentang router Anda.`,
+        modelUsed: routeModelUsed,
+        fallbackTriggered: routeFallbackTriggered,
+        store,
+        emit,
+      });
+    }
+
+    // === Branch 2: Cancel pending CLARIFYING / AWAIT_APPROVAL proposal ===
+    if (routedIntent === "cancel_proposal") {
+      if (
+        activeProposal &&
+        (activeProposal.status === "CLARIFYING" ||
+          activeProposal.status === "AWAIT_APPROVAL")
+      ) {
+        const nextProposalStatus =
+          activeProposal.status === "AWAIT_APPROVAL" ? "REJECTED" : "CANCELLED";
+        await store.updateProposal(activeProposal.id, {
+          status: nextProposalStatus,
+        });
+      }
+      const updatedSession = await store.updateSession(session.id, {
+        status: "DONE",
+        activeProposalId: null,
+        clarifyQa: null,
+      });
+      return await emitDirectAnswer({
+        session: updatedSession,
+        activeProposal: null,
+        summary:
+          directReply ??
+          "Baik, rencana yang tertunda dibatalkan. Tidak ada perubahan yang diterapkan ke router.",
+        modelUsed: routeModelUsed,
+        fallbackTriggered: routeFallbackTriggered,
+        store,
+        emit,
+        targetStatus: "DONE",
+      });
+    }
+
+    // === Branch 3: Ask about pending plan (0 RouterOS calls; preserves AWAIT_APPROVAL!) ===
+    if (
+      routedIntent === "ask_about_plan" &&
+      activeProposal?.status === "AWAIT_APPROVAL"
+    ) {
+      return await emitDirectAnswer({
+        session,
+        activeProposal,
+        summary:
+          directReply ??
+          "Rencana konfigurasi masih siap ditinjau di panel kanan. Anda dapat meminta revisi atau klik tombol Approve & Apply / Tolak.",
+        modelUsed: routeModelUsed,
+        fallbackTriggered: routeFallbackTriggered,
+        store,
+        emit,
+        targetStatus: "AWAIT_APPROVAL",
+      });
+    }
+
+    // === Branch 4: Genuine clarify answer while CLARIFYING ===
+    if (
+      routedIntent === "clarify_answer" &&
+      (activeProposal?.status === "CLARIFYING" ||
+        session.status === "AWAIT_CLARIFY")
+    ) {
+      currentPhase = "PLAN";
+      const existingHistory =
+        activeProposal?.clarifyQa?.history ?? session.clarifyQa?.history ?? [];
+      const pendingQuestions =
+        activeProposal?.clarifyQa?.pending?.questions ??
+        session.clarifyQa?.pending?.questions ??
+        [];
+      const combinedQuestion =
+        pendingQuestions.length > 0
+          ? pendingQuestions.map((q) => q.question).join(" | ")
+          : "Klarifikasi lanjutan";
+
+      const nextHistory: ClarifyQaEntry[] = [
+        ...existingHistory,
+        { question: combinedQuestion, answer: message },
+      ];
+
+      await store.updateSession(session.id, {
+        status: "PLANNING",
+        clarifyQa: { history: nextHistory },
+      });
+      emit("phase_changed", {
+        phase: "PLANNING",
+        message: "Memproses jawaban klarifikasi...",
+      });
+
+      const facts: RouterFacts =
+        activeProposal?.routerFacts ?? session.routerFacts ?? {};
+      const fingerprint =
+        activeProposal?.factsFingerprint ?? computeFactsFingerprint(facts);
+      const goal = activeProposal?.goal ?? session.brief;
+
+      const reachedClarifyCap =
+        (activeProposal?.clarifyRounds ?? 1) >= MAX_CLARIFY_ROUNDS;
+
+      const decideResult = await llmGateway.decideOrPlan({
+        brief: reachedClarifyCap
+          ? `${goal}\n\n[CATATAN SISTEM: Batas putaran klarifikasi tercapai. Gunakan rekomendasi default yang aman untuk detail yang belum disebutkan dan langsung susun rencana atau jawaban.]`
+          : goal,
+        routerLabel: profile.label,
+        facts,
+        clarifyQa: nextHistory,
+      });
+
+      return await finalizeDecisionOutput({
+        session,
+        profile,
+        goal,
+        facts,
+        factsFingerprint: fingerprint,
+        output: decideResult.output,
+        decideModelUsed: decideResult.modelUsed,
+        decideFallbackTriggered: decideResult.fallbackTriggered,
+        store,
+        emit,
+        existingProposal: activeProposal,
+        existingClarifyHistory: nextHistory,
+      });
+    }
+
+    // === Branch 5: Plan revision while AWAIT_APPROVAL (placeholder until Ticket 04 wires Validator + Canonical Revision) ===
+    if (
+      routedIntent === "plan_revision" &&
+      activeProposal?.status === "AWAIT_APPROVAL"
+    ) {
+      return await emitDirectAnswer({
+        session,
+        activeProposal,
+        summary:
+          "Permintaan revisi rencana diterima. Alur Revisi Kanonis + Validator deterministik akan aktif penuh pada tahap berikutnya.",
+        modelUsed: routeModelUsed,
+        fallbackTriggered: routeFallbackTriggered,
+        store,
+        emit,
+        targetStatus: "AWAIT_APPROVAL",
+      });
+    }
+
+    // === Branch 6: Topic switch / new read-only diagnose / new config change ===
+    if (
+      activeProposal &&
+      (activeProposal.status === "CLARIFYING" ||
+        activeProposal.status === "AWAIT_APPROVAL")
+    ) {
+      await store.updateProposal(activeProposal.id, { status: "SUPERSEDED" });
+      const noticeText =
+        "Rencana sebelumnya dibatalkan otomatis karena Anda beralih ke permintaan baru.";
+      await store.appendMessage({
+        sessionId: session.id,
+        proposalId: activeProposal.id,
+        role: "system",
+        kind: "system_notice",
+        payload: { text: noticeText },
+      });
+      emit("system_notice", { text: noticeText });
+    }
+
+    if (!routerClient) {
+      throw new Error(
+        "RouterClient diperlukan untuk menjalankan inspeksi pada topik baru."
+      );
+    }
+
+    currentPhase = "INSPECT";
+    await store.updateSession(session.id, {
+      status: "INSPECTING",
+      activeProposalId: null,
+      clarifyQa: null,
+    });
+
+    const inspected = await runInspectPhase({
+      sessionId: session.id,
+      brief: message,
+      profile,
+      routerClient,
+      llmGateway,
+      store,
+      emit,
+      phaseMessage: "Memeriksa kondisi router untuk permintaan baru...",
+    });
+
+    currentPhase = "PLAN";
+    await store.updateSession(session.id, {
+      status: "PLANNING",
+      routerFacts: inspected.facts,
+    });
+    emit("phase_changed", {
+      phase: "PLANNING",
+      message: "Menganalisis fakta router...",
+    });
+
     const decideResult = await llmGateway.decideOrPlan({
-      brief: session.brief,
-      routerLabel: profileLabel,
-      facts,
-      clarifyQa: nextHistory,
+      brief: message,
+      routerLabel: profile.label,
+      facts: inspected.facts,
     });
 
     return await finalizeDecisionOutput({
       session,
+      profile,
+      goal: message,
+      facts: inspected.facts,
+      factsFingerprint: inspected.fingerprint,
       output: decideResult.output,
       decideModelUsed: decideResult.modelUsed,
       decideFallbackTriggered: decideResult.fallbackTriggered,
       store,
       emit,
-      existingClarifyHistory: nextHistory,
     });
   } catch (err) {
     const friendly = toFriendlyOrchestratorError(err);
-    await store.updateSession(session.id, {
-      status: "AWAIT_CLARIFY",
-      clarifyQa: session.clarifyQa,
-    });
+    await store.updateSession(session.id, { status: previousStatus });
     await store.appendAuditLog({
       sessionId: session.id,
-      phase: "PLAN",
-      toolName: "clarify_reply_error",
+      phase: currentPhase,
+      toolName: "turn_error",
       summary: friendly.message,
       payload: { code: friendly.code },
       status: "error",
     });
     emit("error", friendly);
-    return session;
+    return (
+      (await store.getSessionByIdForUser(session.id, session.userId)) ?? session
+    );
+  } finally {
+    if (lease.acquired && lease.runId) {
+      await store.releaseRunLease(session.id, lease.runId);
+    }
   }
+}
+
+/**
+ * Backward-compatible wrapper for clarify replies (delegates to unified runSessionTurn).
+ */
+export async function runClarifyReply(params: {
+  session: StoredSessionRecord;
+  profileLabel: string;
+  profile?: RouterProfile;
+  message: string;
+  action?: "cancel_proposal";
+  routerClient?: RouterClient;
+  llmGateway: LlmGateway;
+  store: SessionStore;
+  emit: SseEmitter;
+}): Promise<StoredSessionRecord> {
+  const fallbackProfile: RouterProfile = params.profile ?? {
+    id: params.session.routerTarget,
+    label: params.profileLabel,
+    host: "",
+    port: 443,
+    username: "",
+    password: "",
+    tlsInsecure: true,
+    wanInterface: "ether1",
+    protectedInterfaces: ["ether1", "ether2", "lo"],
+    hasWifi: false,
+    isSandbox: true,
+  };
+
+  return runSessionTurn({
+    session: params.session,
+    profile: fallbackProfile,
+    message: params.message,
+    action: params.action,
+    routerClient: params.routerClient,
+    llmGateway: params.llmGateway,
+    store: params.store,
+    emit: params.emit,
+  });
+}
+
+/**
+ * Backward-compatible wrapper for follow-up turns (delegates to unified runSessionTurn).
+ */
+export async function runFollowUpTurn(params: {
+  session: StoredSessionRecord;
+  profile: RouterProfile;
+  message: string;
+  routerClient: RouterClient;
+  llmGateway: LlmGateway;
+  store: SessionStore;
+  emit: SseEmitter;
+}): Promise<StoredSessionRecord> {
+  return runSessionTurn(params);
 }

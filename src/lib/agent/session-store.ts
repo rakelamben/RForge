@@ -1,14 +1,21 @@
 import crypto from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agentSessions,
   auditLogs,
+  changeProposals,
+  sessionMessages,
+  type ActiveRunKind,
   type AgentSessionStatus,
   type AuditPhase,
   type AuditStatus,
+  type ChangeProposalStatus,
   type RouterTargetId,
+  type SessionMessageKind,
+  type SessionMessageRole,
 } from "@/db/schema";
+import { ACTIVE_PROPOSAL_STATUSES } from "./facts-fingerprint";
 import type {
   AnswerOutput,
   ClarifyOutput,
@@ -34,8 +41,45 @@ export interface StoredSessionRecord {
   agentAnswer: string | null;
   plan: PlanOutput | null;
   revisionCount: number;
+  activeProposalId: string | null;
+  activeRunId: string | null;
+  activeRunKind: ActiveRunKind | null;
+  activeRunExpiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface StoredProposalRecord {
+  id: string;
+  sessionId: string;
+  routerTarget: RouterTargetId;
+  status: ChangeProposalStatus;
+  version: number;
+  goal: string;
+  clarifyQa: StoredClarifyState | null;
+  clarifyRounds: number;
+  routerFacts: RouterFacts | null;
+  factsFingerprint: string | null;
+  expiresAt: Date | null;
+  plan: PlanOutput | null;
+  validation: unknown;
+  appliedResources: unknown[];
+  verification: unknown;
+  revisionCount: number;
+  applyIdempotencyKey: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface StoredMessageRecord {
+  id: string;
+  sessionId: string;
+  proposalId: string | null;
+  role: SessionMessageRole;
+  kind: SessionMessageKind;
+  payload: Record<string, unknown>;
+  clientMessageId: string | null;
+  createdAt: Date;
 }
 
 export interface NewAuditLogInput {
@@ -48,6 +92,40 @@ export interface NewAuditLogInput {
   payload?: unknown;
   status: AuditStatus;
 }
+
+export interface RunLeaseResult {
+  acquired: boolean;
+  runId?: string;
+  conflictingKind?: ActiveRunKind | null;
+}
+
+export type SessionUpdatePatch = Partial<{
+  title: string;
+  status: AgentSessionStatus;
+  clarifyQa: StoredClarifyState | null;
+  routerFacts: RouterFacts | null;
+  agentAnswer: string | null;
+  plan: PlanOutput | null;
+  revisionCount: number;
+  activeProposalId: string | null;
+}>;
+
+export type ProposalUpdatePatch = Partial<{
+  status: ChangeProposalStatus;
+  version: number;
+  goal: string;
+  clarifyQa: StoredClarifyState | null;
+  clarifyRounds: number;
+  routerFacts: RouterFacts | null;
+  factsFingerprint: string | null;
+  expiresAt: Date | null;
+  plan: PlanOutput | null;
+  validation: unknown;
+  appliedResources: unknown[];
+  verification: unknown;
+  revisionCount: number;
+  applyIdempotencyKey: string | null;
+}>;
 
 export interface SessionStore {
   createSession(input: {
@@ -63,16 +141,47 @@ export interface SessionStore {
   ): Promise<StoredSessionRecord | null>;
   updateSession(
     sessionId: string,
-    patch: Partial<{
-      title: string;
-      status: AgentSessionStatus;
-      clarifyQa: StoredClarifyState | null;
-      routerFacts: RouterFacts | null;
-      agentAnswer: string | null;
-      plan: PlanOutput | null;
-      revisionCount: number;
-    }>
+    patch: SessionUpdatePatch
   ): Promise<StoredSessionRecord>;
+  acquireRunLease(
+    sessionId: string,
+    kind: ActiveRunKind,
+    ttlMs: number
+  ): Promise<RunLeaseResult>;
+  releaseRunLease(sessionId: string, runId: string): Promise<void>;
+
+  createProposal(input: {
+    sessionId: string;
+    routerTarget: RouterTargetId;
+    status: ChangeProposalStatus;
+    goal: string;
+    clarifyQa?: StoredClarifyState | null;
+    clarifyRounds?: number;
+    routerFacts?: RouterFacts | null;
+    factsFingerprint?: string | null;
+    expiresAt?: Date | null;
+    plan?: PlanOutput | null;
+  }): Promise<StoredProposalRecord>;
+  getProposalById(proposalId: string): Promise<StoredProposalRecord | null>;
+  getActiveProposalForSession(
+    sessionId: string
+  ): Promise<StoredProposalRecord | null>;
+  listProposalsForSession(sessionId: string): Promise<StoredProposalRecord[]>;
+  updateProposal(
+    proposalId: string,
+    patch: ProposalUpdatePatch
+  ): Promise<StoredProposalRecord>;
+
+  appendMessage(input: {
+    sessionId: string;
+    proposalId?: string | null;
+    role: SessionMessageRole;
+    kind: SessionMessageKind;
+    payload: Record<string, unknown>;
+    clientMessageId?: string | null;
+  }): Promise<StoredMessageRecord>;
+  listMessages(sessionId: string): Promise<StoredMessageRecord[]>;
+
   appendAuditLog(entry: NewAuditLogInput): Promise<void>;
   listSessionsForUser(userId: string): Promise<StoredSessionRecord[]>;
 }
@@ -97,7 +206,9 @@ export function parseStoredAnswer(raw: string | null): AnswerOutput | undefined 
   };
 }
 
-function mapRow(row: typeof agentSessions.$inferSelect): StoredSessionRecord {
+function mapSessionRow(
+  row: typeof agentSessions.$inferSelect
+): StoredSessionRecord {
   return {
     id: row.id,
     userId: row.userId,
@@ -110,8 +221,55 @@ function mapRow(row: typeof agentSessions.$inferSelect): StoredSessionRecord {
     agentAnswer: row.agentAnswer,
     plan: (row.plan as PlanOutput | null) ?? null,
     revisionCount: row.revisionCount,
+    activeProposalId: row.activeProposalId ?? null,
+    activeRunId: row.activeRunId ?? null,
+    activeRunKind: row.activeRunKind ?? null,
+    activeRunExpiresAt: row.activeRunExpiresAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+function mapProposalRow(
+  row: typeof changeProposals.$inferSelect
+): StoredProposalRecord {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    routerTarget: row.routerTarget,
+    status: row.status,
+    version: row.version,
+    goal: row.goal,
+    clarifyQa: (row.clarifyQa as StoredClarifyState | null) ?? null,
+    clarifyRounds: row.clarifyRounds,
+    routerFacts: (row.routerFacts as RouterFacts | null) ?? null,
+    factsFingerprint: row.factsFingerprint ?? null,
+    expiresAt: row.expiresAt ?? null,
+    plan: (row.plan as PlanOutput | null) ?? null,
+    validation: row.validation ?? null,
+    appliedResources: Array.isArray(row.appliedResources)
+      ? (row.appliedResources as unknown[])
+      : [],
+    verification: row.verification ?? null,
+    revisionCount: row.revisionCount,
+    applyIdempotencyKey: row.applyIdempotencyKey ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function mapMessageRow(
+  row: typeof sessionMessages.$inferSelect
+): StoredMessageRecord {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    proposalId: row.proposalId ?? null,
+    role: row.role,
+    kind: row.kind,
+    payload: (row.payload as Record<string, unknown>) ?? {},
+    clientMessageId: row.clientMessageId ?? null,
+    createdAt: row.createdAt,
   };
 }
 
@@ -133,7 +291,7 @@ export class DrizzleSessionStore implements SessionStore {
         status: input.status,
       })
       .returning();
-    return mapRow(row);
+    return mapSessionRow(row);
   }
 
   async getSessionByIdForUser(
@@ -147,20 +305,12 @@ export class DrizzleSessionStore implements SessionStore {
         and(eq(agentSessions.id, sessionId), eq(agentSessions.userId, userId))
       )
       .limit(1);
-    return row ? mapRow(row) : null;
+    return row ? mapSessionRow(row) : null;
   }
 
   async updateSession(
     sessionId: string,
-    patch: Partial<{
-      title: string;
-      status: AgentSessionStatus;
-      clarifyQa: StoredClarifyState | null;
-      routerFacts: RouterFacts | null;
-      agentAnswer: string | null;
-      plan: PlanOutput | null;
-      revisionCount: number;
-    }>
+    patch: SessionUpdatePatch
   ): Promise<StoredSessionRecord> {
     const [row] = await db
       .update(agentSessions)
@@ -170,7 +320,231 @@ export class DrizzleSessionStore implements SessionStore {
       })
       .where(eq(agentSessions.id, sessionId))
       .returning();
-    return mapRow(row);
+    return mapSessionRow(row);
+  }
+
+  async acquireRunLease(
+    sessionId: string,
+    kind: ActiveRunKind,
+    ttlMs: number
+  ): Promise<RunLeaseResult> {
+    const runId = crypto.randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + ttlMs);
+
+    const updated = await db
+      .update(agentSessions)
+      .set({
+        activeRunId: runId,
+        activeRunKind: kind,
+        activeRunExpiresAt: expiresAt,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(agentSessions.id, sessionId),
+          or(
+            isNull(agentSessions.activeRunKind),
+            isNull(agentSessions.activeRunExpiresAt),
+            lt(agentSessions.activeRunExpiresAt, now)
+          )
+        )
+      )
+      .returning({ id: agentSessions.id });
+
+    if (updated.length > 0) {
+      return { acquired: true, runId };
+    }
+
+    const [current] = await db
+      .select({ activeRunKind: agentSessions.activeRunKind })
+      .from(agentSessions)
+      .where(eq(agentSessions.id, sessionId))
+      .limit(1);
+
+    return {
+      acquired: false,
+      conflictingKind: current?.activeRunKind ?? null,
+    };
+  }
+
+  async releaseRunLease(sessionId: string, runId: string): Promise<void> {
+    await db
+      .update(agentSessions)
+      .set({
+        activeRunId: null,
+        activeRunKind: null,
+        activeRunExpiresAt: null,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(agentSessions.id, sessionId),
+          eq(agentSessions.activeRunId, runId)
+        )
+      );
+  }
+
+  async createProposal(input: {
+    sessionId: string;
+    routerTarget: RouterTargetId;
+    status: ChangeProposalStatus;
+    goal: string;
+    clarifyQa?: StoredClarifyState | null;
+    clarifyRounds?: number;
+    routerFacts?: RouterFacts | null;
+    factsFingerprint?: string | null;
+    expiresAt?: Date | null;
+    plan?: PlanOutput | null;
+  }): Promise<StoredProposalRecord> {
+    const [row] = await db
+      .insert(changeProposals)
+      .values({
+        sessionId: input.sessionId,
+        routerTarget: input.routerTarget,
+        status: input.status,
+        goal: input.goal,
+        clarifyQa: input.clarifyQa ?? null,
+        clarifyRounds: input.clarifyRounds ?? 0,
+        routerFacts: input.routerFacts ?? null,
+        factsFingerprint: input.factsFingerprint ?? null,
+        expiresAt: input.expiresAt ?? null,
+        plan: input.plan ?? null,
+      })
+      .returning();
+
+    if (ACTIVE_PROPOSAL_STATUSES.has(row.status)) {
+      await db
+        .update(agentSessions)
+        .set({ activeProposalId: row.id, updatedAt: new Date() })
+        .where(eq(agentSessions.id, input.sessionId));
+    }
+
+    return mapProposalRow(row);
+  }
+
+  async getProposalById(
+    proposalId: string
+  ): Promise<StoredProposalRecord | null> {
+    const [row] = await db
+      .select()
+      .from(changeProposals)
+      .where(eq(changeProposals.id, proposalId))
+      .limit(1);
+    return row ? mapProposalRow(row) : null;
+  }
+
+  async getActiveProposalForSession(
+    sessionId: string
+  ): Promise<StoredProposalRecord | null> {
+    const [sessionRow] = await db
+      .select({ activeProposalId: agentSessions.activeProposalId })
+      .from(agentSessions)
+      .where(eq(agentSessions.id, sessionId))
+      .limit(1);
+
+    if (sessionRow?.activeProposalId) {
+      const proposal = await this.getProposalById(sessionRow.activeProposalId);
+      if (proposal && ACTIVE_PROPOSAL_STATUSES.has(proposal.status)) {
+        return proposal;
+      }
+    }
+
+    const rows = await db
+      .select()
+      .from(changeProposals)
+      .where(eq(changeProposals.sessionId, sessionId))
+      .orderBy(desc(changeProposals.createdAt))
+      .limit(5);
+
+    const active = rows.find((r) => ACTIVE_PROPOSAL_STATUSES.has(r.status));
+    return active ? mapProposalRow(active) : null;
+  }
+
+  async listProposalsForSession(
+    sessionId: string
+  ): Promise<StoredProposalRecord[]> {
+    const rows = await db
+      .select()
+      .from(changeProposals)
+      .where(eq(changeProposals.sessionId, sessionId))
+      .orderBy(asc(changeProposals.createdAt));
+    return rows.map(mapProposalRow);
+  }
+
+  async updateProposal(
+    proposalId: string,
+    patch: ProposalUpdatePatch
+  ): Promise<StoredProposalRecord> {
+    const [row] = await db
+      .update(changeProposals)
+      .set({
+        ...patch,
+        updatedAt: new Date(),
+      })
+      .where(eq(changeProposals.id, proposalId))
+      .returning();
+
+    if (patch.status && !ACTIVE_PROPOSAL_STATUSES.has(patch.status)) {
+      await db
+        .update(agentSessions)
+        .set({ activeProposalId: null, updatedAt: new Date() })
+        .where(
+          and(
+            eq(agentSessions.id, row.sessionId),
+            eq(agentSessions.activeProposalId, proposalId)
+          )
+        );
+    }
+
+    return mapProposalRow(row);
+  }
+
+  async appendMessage(input: {
+    sessionId: string;
+    proposalId?: string | null;
+    role: SessionMessageRole;
+    kind: SessionMessageKind;
+    payload: Record<string, unknown>;
+    clientMessageId?: string | null;
+  }): Promise<StoredMessageRecord> {
+    if (input.clientMessageId) {
+      const [existing] = await db
+        .select()
+        .from(sessionMessages)
+        .where(
+          and(
+            eq(sessionMessages.sessionId, input.sessionId),
+            eq(sessionMessages.clientMessageId, input.clientMessageId)
+          )
+        )
+        .limit(1);
+      if (existing) {
+        return mapMessageRow(existing);
+      }
+    }
+
+    const [row] = await db
+      .insert(sessionMessages)
+      .values({
+        sessionId: input.sessionId,
+        proposalId: input.proposalId ?? null,
+        role: input.role,
+        kind: input.kind,
+        payload: input.payload,
+        clientMessageId: input.clientMessageId ?? null,
+      })
+      .returning();
+    return mapMessageRow(row);
+  }
+
+  async listMessages(sessionId: string): Promise<StoredMessageRecord[]> {
+    const rows = await db
+      .select()
+      .from(sessionMessages)
+      .where(eq(sessionMessages.sessionId, sessionId))
+      .orderBy(asc(sessionMessages.createdAt));
+    return rows.map(mapMessageRow);
   }
 
   async appendAuditLog(entry: NewAuditLogInput): Promise<void> {
@@ -192,7 +566,7 @@ export class DrizzleSessionStore implements SessionStore {
       .from(agentSessions)
       .where(eq(agentSessions.userId, userId))
       .orderBy(desc(agentSessions.updatedAt));
-    return rows.map(mapRow);
+    return rows.map(mapSessionRow);
   }
 }
 
@@ -201,6 +575,8 @@ export class DrizzleSessionStore implements SessionStore {
  */
 export class InMemorySessionStore implements SessionStore {
   public readonly sessions = new Map<string, StoredSessionRecord>();
+  public readonly proposals = new Map<string, StoredProposalRecord>();
+  public readonly messages: StoredMessageRecord[] = [];
   public readonly auditLogEntries: NewAuditLogInput[] = [];
 
   async createSession(input: {
@@ -223,6 +599,10 @@ export class InMemorySessionStore implements SessionStore {
       agentAnswer: null,
       plan: null,
       revisionCount: 0,
+      activeProposalId: null,
+      activeRunId: null,
+      activeRunKind: null,
+      activeRunExpiresAt: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -241,15 +621,7 @@ export class InMemorySessionStore implements SessionStore {
 
   async updateSession(
     sessionId: string,
-    patch: Partial<{
-      title: string;
-      status: AgentSessionStatus;
-      clarifyQa: StoredClarifyState | null;
-      routerFacts: RouterFacts | null;
-      agentAnswer: string | null;
-      plan: PlanOutput | null;
-      revisionCount: number;
-    }>
+    patch: SessionUpdatePatch
   ): Promise<StoredSessionRecord> {
     const existing = this.sessions.get(sessionId);
     if (!existing) {
@@ -262,6 +634,195 @@ export class InMemorySessionStore implements SessionStore {
     };
     this.sessions.set(sessionId, updated);
     return updated;
+  }
+
+  async acquireRunLease(
+    sessionId: string,
+    kind: ActiveRunKind,
+    ttlMs: number
+  ): Promise<RunLeaseResult> {
+    const existing = this.sessions.get(sessionId);
+    if (!existing) {
+      throw new Error(`Session ${sessionId} tidak ditemukan.`);
+    }
+    const now = new Date();
+    if (
+      existing.activeRunKind &&
+      existing.activeRunExpiresAt &&
+      existing.activeRunExpiresAt.getTime() > now.getTime()
+    ) {
+      return {
+        acquired: false,
+        conflictingKind: existing.activeRunKind,
+      };
+    }
+
+    const runId = crypto.randomUUID();
+    this.sessions.set(sessionId, {
+      ...existing,
+      activeRunId: runId,
+      activeRunKind: kind,
+      activeRunExpiresAt: new Date(now.getTime() + ttlMs),
+      updatedAt: now,
+    });
+    return { acquired: true, runId };
+  }
+
+  async releaseRunLease(sessionId: string, runId: string): Promise<void> {
+    const existing = this.sessions.get(sessionId);
+    if (!existing || existing.activeRunId !== runId) return;
+    this.sessions.set(sessionId, {
+      ...existing,
+      activeRunId: null,
+      activeRunKind: null,
+      activeRunExpiresAt: null,
+      updatedAt: new Date(),
+    });
+  }
+
+  async createProposal(input: {
+    sessionId: string;
+    routerTarget: RouterTargetId;
+    status: ChangeProposalStatus;
+    goal: string;
+    clarifyQa?: StoredClarifyState | null;
+    clarifyRounds?: number;
+    routerFacts?: RouterFacts | null;
+    factsFingerprint?: string | null;
+    expiresAt?: Date | null;
+    plan?: PlanOutput | null;
+  }): Promise<StoredProposalRecord> {
+    const now = new Date();
+    const record: StoredProposalRecord = {
+      id: crypto.randomUUID(),
+      sessionId: input.sessionId,
+      routerTarget: input.routerTarget,
+      status: input.status,
+      version: 1,
+      goal: input.goal,
+      clarifyQa: input.clarifyQa ?? null,
+      clarifyRounds: input.clarifyRounds ?? 0,
+      routerFacts: input.routerFacts ?? null,
+      factsFingerprint: input.factsFingerprint ?? null,
+      expiresAt: input.expiresAt ?? null,
+      plan: input.plan ?? null,
+      validation: null,
+      appliedResources: [],
+      verification: null,
+      revisionCount: 0,
+      applyIdempotencyKey: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.proposals.set(record.id, record);
+
+    const session = this.sessions.get(input.sessionId);
+    if (session && ACTIVE_PROPOSAL_STATUSES.has(record.status)) {
+      this.sessions.set(input.sessionId, {
+        ...session,
+        activeProposalId: record.id,
+        updatedAt: now,
+      });
+    }
+
+    return record;
+  }
+
+  async getProposalById(
+    proposalId: string
+  ): Promise<StoredProposalRecord | null> {
+    return this.proposals.get(proposalId) ?? null;
+  }
+
+  async getActiveProposalForSession(
+    sessionId: string
+  ): Promise<StoredProposalRecord | null> {
+    const session = this.sessions.get(sessionId);
+    if (session?.activeProposalId) {
+      const candidate = this.proposals.get(session.activeProposalId);
+      if (candidate && ACTIVE_PROPOSAL_STATUSES.has(candidate.status)) {
+        return candidate;
+      }
+    }
+    const all = Array.from(this.proposals.values())
+      .filter((p) => p.sessionId === sessionId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return all.find((p) => ACTIVE_PROPOSAL_STATUSES.has(p.status)) ?? null;
+  }
+
+  async listProposalsForSession(
+    sessionId: string
+  ): Promise<StoredProposalRecord[]> {
+    return Array.from(this.proposals.values())
+      .filter((p) => p.sessionId === sessionId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
+
+  async updateProposal(
+    proposalId: string,
+    patch: ProposalUpdatePatch
+  ): Promise<StoredProposalRecord> {
+    const existing = this.proposals.get(proposalId);
+    if (!existing) {
+      throw new Error(`Proposal ${proposalId} tidak ditemukan.`);
+    }
+    const now = new Date();
+    const updated: StoredProposalRecord = {
+      ...existing,
+      ...patch,
+      updatedAt: now,
+    };
+    this.proposals.set(proposalId, updated);
+
+    if (patch.status && !ACTIVE_PROPOSAL_STATUSES.has(patch.status)) {
+      const session = this.sessions.get(existing.sessionId);
+      if (session && session.activeProposalId === proposalId) {
+        this.sessions.set(existing.sessionId, {
+          ...session,
+          activeProposalId: null,
+          updatedAt: now,
+        });
+      }
+    }
+
+    return updated;
+  }
+
+  async appendMessage(input: {
+    sessionId: string;
+    proposalId?: string | null;
+    role: SessionMessageRole;
+    kind: SessionMessageKind;
+    payload: Record<string, unknown>;
+    clientMessageId?: string | null;
+  }): Promise<StoredMessageRecord> {
+    if (input.clientMessageId) {
+      const existing = this.messages.find(
+        (m) =>
+          m.sessionId === input.sessionId &&
+          m.clientMessageId === input.clientMessageId
+      );
+      if (existing) return existing;
+    }
+
+    const record: StoredMessageRecord = {
+      id: crypto.randomUUID(),
+      sessionId: input.sessionId,
+      proposalId: input.proposalId ?? null,
+      role: input.role,
+      kind: input.kind,
+      payload: input.payload,
+      clientMessageId: input.clientMessageId ?? null,
+      createdAt: new Date(),
+    };
+    this.messages.push(record);
+    return record;
+  }
+
+  async listMessages(sessionId: string): Promise<StoredMessageRecord[]> {
+    return this.messages
+      .filter((m) => m.sessionId === sessionId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   }
 
   async appendAuditLog(entry: NewAuditLogInput): Promise<void> {
