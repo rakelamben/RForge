@@ -1,0 +1,378 @@
+import {
+  FunctionCallingConfigMode,
+  GoogleGenAI,
+  Type,
+  type Content,
+  type FunctionDeclaration,
+} from "@google/genai";
+import {
+  AgentOutputSchema,
+  buildDecideResponseJsonSchema,
+  type AgentOutput,
+} from "@/lib/agent/schemas";
+import {
+  getGeminiModelConfig,
+  withModelFallback,
+  type ModelConfig,
+} from "./fallback";
+import {
+  buildDecideUserPrompt,
+  DECIDE_SYSTEM_PROMPT,
+  INSPECT_SYSTEM_PROMPT,
+} from "./prompts";
+import {
+  READ_TOOL_NAMES,
+  type DecideInput,
+  type DecideResult,
+  type InspectInput,
+  type InspectResult,
+  type LlmGateway,
+  type ReadToolName,
+  type ReadToolRunner,
+} from "./types";
+
+const MAX_INSPECT_TURNS = 5;
+const MAX_TOTAL_TOOL_CALLS = 8;
+
+const READ_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: "get_topology",
+    description:
+      "Membaca informasi versi RouterOS, daftar interface fisik/virtual, bridge, port bridge, status WiFi, dan daftar interface terlindungi.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "get_ip_and_dhcp",
+    description:
+      "Membaca alamat IP router (dengan IP publik WAN ter-masking dan label tipe WAN), IP pool, DHCP network, DHCP server, dan konfigurasi DNS.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "get_security_and_qos",
+    description:
+      "Membaca aturan firewall filter, firewall NAT, simple queue bandwidth, dan audit layanan aktif seperti telnet, ftp, ssh, winbox, dan www-ssl.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "run_ping_check",
+    description:
+      "Menguji konektivitas internet dari router ke DNS publik (hanya target 8.8.8.8 atau 1.1.1.1, maksimal 4 paket).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        target: {
+          type: Type.STRING,
+          enum: ["8.8.8.8", "1.1.1.1"],
+          description: "Target IP publik yang diizinkan.",
+        },
+        count: {
+          type: Type.INTEGER,
+          description: "Jumlah paket ping (1 sampai 4).",
+        },
+      },
+      required: ["target"],
+    },
+  },
+];
+
+const DECIDE_RESPONSE_JSON_SCHEMA = buildDecideResponseJsonSchema();
+
+function isReadToolName(name: string | undefined): name is ReadToolName {
+  return Boolean(name && (READ_TOOL_NAMES as readonly string[]).includes(name));
+}
+
+function normalizeStepForZod(rawStep: unknown): unknown {
+  if (!rawStep || typeof rawStep !== "object") return rawStep;
+  const step = rawStep as Record<string, unknown>;
+  const rawParams =
+    step.params && typeof step.params === "object"
+      ? { ...(step.params as Record<string, unknown>) }
+      : {};
+
+  // Map flat envelope field `mgmtPorts` -> strict Zod `ports` for block_mgmt_from_subnet
+  if (
+    step.intent === "block_mgmt_from_subnet" &&
+    Array.isArray(rawParams.mgmtPorts) &&
+    rawParams.ports === undefined
+  ) {
+    rawParams.ports = rawParams.mgmtPorts;
+    delete rawParams.mgmtPorts;
+  }
+
+  return {
+    stepId: step.stepId,
+    intent: step.intent,
+    humanSummary: step.humanSummary,
+    params: rawParams,
+  };
+}
+
+export function parseRawAgentOutput(rawText: string): AgentOutput {
+  const parsedJson = JSON.parse(rawText.trim()) as Record<string, unknown>;
+
+  let candidate: unknown;
+  if (parsedJson.type === "answer") {
+    candidate = {
+      type: "answer",
+      summary: parsedJson.summary,
+      findings: Array.isArray(parsedJson.findings) ? parsedJson.findings : [],
+      recommendations: Array.isArray(parsedJson.recommendations)
+        ? parsedJson.recommendations
+        : [],
+    };
+  } else if (parsedJson.type === "clarify") {
+    candidate = {
+      type: "clarify",
+      contextSummary: parsedJson.contextSummary ?? parsedJson.summary,
+      questions: Array.isArray(parsedJson.questions)
+        ? parsedJson.questions
+        : [],
+    };
+  } else if (parsedJson.type === "plan") {
+    candidate = {
+      type: "plan",
+      summary: parsedJson.summary,
+      assumptions: Array.isArray(parsedJson.assumptions)
+        ? parsedJson.assumptions
+        : [],
+      unsupportedNotes: Array.isArray(parsedJson.unsupportedNotes)
+        ? parsedJson.unsupportedNotes
+        : [],
+      steps: Array.isArray(parsedJson.steps)
+        ? parsedJson.steps.map(normalizeStepForZod)
+        : [],
+    };
+  } else {
+    throw new Error(
+      `Output agen tidak dikenali: type="${String(parsedJson.type)}"`
+    );
+  }
+
+  const validated = AgentOutputSchema.safeParse(candidate);
+  if (!validated.success) {
+    const details = validated.error.issues
+      .map((i) => `${i.path.join(".") || "root"}: ${i.message}`)
+      .join("; ");
+    throw new Error(`Validasi skema output agen gagal: ${details}`);
+  }
+
+  return validated.data;
+}
+
+export interface GeminiModelsLike {
+  generateContent(params: {
+    model: string;
+    contents: Content[];
+    config?: Record<string, unknown>;
+  }): Promise<{
+    text?: string;
+    functionCalls?: Array<{ name?: string; args?: Record<string, unknown> }>;
+    candidates?: Array<{ content?: Content }>;
+  }>;
+}
+
+export class GeminiLlmGateway implements LlmGateway {
+  private readonly modelsApi: GeminiModelsLike;
+  private readonly models: ModelConfig;
+
+  constructor(
+    apiKey: string,
+    models: ModelConfig = getGeminiModelConfig(),
+    modelsApiOverride?: GeminiModelsLike
+  ) {
+    if (modelsApiOverride) {
+      this.modelsApi = modelsApiOverride;
+    } else {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          timeout: 12000,
+          retryOptions: { attempts: 1 },
+        },
+      });
+      this.modelsApi = ai.models as unknown as GeminiModelsLike;
+    }
+    this.models = models;
+  }
+
+  async inspectWithTools(
+    input: InspectInput,
+    toolRunner: ReadToolRunner
+  ): Promise<InspectResult> {
+    const contents: Content[] = [
+      {
+        role: "user",
+        parts: [
+          {
+            text: [
+              `Target Router: ${input.routerLabel}`,
+              `Hardware WiFi: ${input.hasWifi ? "Ada" : "Tidak ada (CHR)"}`,
+              `Interface terlindungi: ${input.protectedInterfaces.join(", ")}`,
+              `Brief teknisi:\n${input.brief}`,
+              "Panggil tools inspeksi baca-saja yang diperlukan untuk mengumpulkan fakta router.",
+            ].join("\n"),
+          },
+        ],
+      },
+    ];
+
+    let totalCalls = 0;
+    let lastModelUsed = this.models.primary;
+    let anyFallback = false;
+
+    for (let turn = 0; turn < MAX_INSPECT_TURNS; turn++) {
+      if (totalCalls >= MAX_TOTAL_TOOL_CALLS) break;
+
+      const mode =
+        turn === 0
+          ? FunctionCallingConfigMode.ANY
+          : FunctionCallingConfigMode.AUTO;
+
+      // Sticky fallback inside the same inspect loop so a degraded primary doesn't stall Turn 2+
+      const turnModels: ModelConfig = anyFallback
+        ? { primary: this.models.fallback, fallback: this.models.fallback }
+        : this.models;
+
+      const {
+        result: response,
+        modelUsed,
+        fallbackTriggered,
+      } = await withModelFallback(
+        (model) =>
+          this.modelsApi.generateContent({
+            model,
+            contents,
+            config: {
+              systemInstruction: INSPECT_SYSTEM_PROMPT,
+              temperature: 0.1,
+              tools: [{ functionDeclarations: READ_TOOL_DECLARATIONS }],
+              toolConfig: {
+                functionCallingConfig: {
+                  mode,
+                  ...(mode === FunctionCallingConfigMode.ANY
+                    ? { allowedFunctionNames: [...READ_TOOL_NAMES] }
+                    : {}),
+                },
+              },
+            },
+          }),
+        turnModels
+      );
+
+      lastModelUsed = modelUsed;
+      anyFallback = anyFallback || fallbackTriggered;
+
+      const functionCalls = response.functionCalls ?? [];
+      if (functionCalls.length === 0) {
+        break;
+      }
+
+      const modelCandidateContent = response.candidates?.[0]?.content;
+      if (modelCandidateContent) {
+        contents.push(modelCandidateContent);
+      }
+
+      // Every functionCall in the turn MUST receive a matching functionResponse
+      // so Gemini never rejects the next turn with 400 mismatched count.
+      const responseParts = [];
+      for (const call of functionCalls) {
+        if (!isReadToolName(call.name)) {
+          responseParts.push({
+            functionResponse: {
+              name: call.name ?? "unknown",
+              response: {
+                error: `Tool "${String(call.name)}" tidak terdaftar pada daftar read tools.`,
+              },
+            },
+          });
+          continue;
+        }
+
+        if (totalCalls >= MAX_TOTAL_TOOL_CALLS) {
+          responseParts.push({
+            functionResponse: {
+              name: call.name,
+              response: {
+                error: `Batas maksimal ${MAX_TOTAL_TOOL_CALLS} tool calls inspeksi telah tercapai.`,
+              },
+            },
+          });
+          continue;
+        }
+
+        totalCalls++;
+        const execResult = await toolRunner.execute({
+          name: call.name,
+          args: (call.args as Record<string, unknown>) ?? {},
+        });
+
+        responseParts.push({
+          functionResponse: {
+            name: call.name,
+            response: {
+              status: execResult.status,
+              summary: execResult.summary,
+              data: execResult.data,
+            },
+          },
+        });
+      }
+
+      contents.push({
+        role: "user",
+        parts: responseParts,
+      });
+    }
+
+    return {
+      facts: toolRunner.getCollectedFacts(),
+      toolCallsExecuted: totalCalls,
+      modelUsed: lastModelUsed,
+      fallbackTriggered: anyFallback,
+    };
+  }
+
+  async decideOrPlan(input: DecideInput): Promise<DecideResult> {
+    const userPrompt = buildDecideUserPrompt(input);
+
+    const {
+      result: response,
+      modelUsed,
+      fallbackTriggered,
+    } = await withModelFallback(
+      (model) =>
+        this.modelsApi.generateContent({
+          model,
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          config: {
+            systemInstruction: DECIDE_SYSTEM_PROMPT,
+            temperature: 0.15,
+            responseMimeType: "application/json",
+            responseJsonSchema: DECIDE_RESPONSE_JSON_SCHEMA,
+          },
+        }),
+      this.models
+    );
+
+    const rawText = response.text;
+    if (!rawText) {
+      throw new Error("Model Gemini tidak mengembalikan output JSON.");
+    }
+
+    const output = parseRawAgentOutput(rawText);
+    return {
+      output,
+      modelUsed,
+      fallbackTriggered,
+    };
+  }
+}

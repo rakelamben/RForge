@@ -7,6 +7,7 @@ import {
   ArrowsClockwise,
   CaretDown,
   Check,
+  CircleNotch,
   Plus,
   TerminalWindow,
   WifiSlash,
@@ -20,14 +21,20 @@ export interface CommandComposerProps {
   routers: PublicRouterInfo[];
   selectedRouter: PublicRouterInfo | null;
   onSelectRouter: (id: RouterTargetId) => void;
+  routerLocked?: boolean;
   isCheckingRouters: boolean;
+  isStreaming?: boolean;
+  streamingLabel?: string;
   onRefreshRouters: () => void;
   onOpenBootstrap: () => void;
   onResetSandbox: () => void;
   brief: string;
   onBriefChange: (value: string) => void;
   onSubmit: (e?: React.FormEvent) => void;
+  placeholder?: string;
+  submitLabel?: string;
   modelDisplayLabel: string;
+  fallbackTriggered?: boolean;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
 }
 
@@ -35,24 +42,33 @@ export function CommandComposer({
   routers,
   selectedRouter,
   onSelectRouter,
+  routerLocked = false,
   isCheckingRouters,
+  isStreaming = false,
+  streamingLabel = "Memproses...",
   onRefreshRouters,
   onOpenBootstrap,
   onResetSandbox,
   brief,
   onBriefChange,
   onSubmit,
+  placeholder = "Tulis kebutuhan jaringan atau tanyakan status router... Contoh: Buat 2 subnet untuk kos (penghuni & tamu limit 5M), isolasi tamu dari LAN.",
+  submitLabel = "Kirim",
   modelDisplayLabel,
+  fallbackTriggered = false,
   textareaRef,
 }: CommandComposerProps) {
+  const routerSelectDisabled = isCheckingRouters || routerLocked || isStreaming;
   const canSend = Boolean(
-    brief.trim() && selectedRouter?.online && !isCheckingRouters
+    brief.trim() && selectedRouter?.online && !isCheckingRouters && !isStreaming
   );
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      onSubmit();
+      if (canSend) {
+        onSubmit();
+      }
     }
   }
 
@@ -66,10 +82,10 @@ export function CommandComposer({
         <div className="flex items-center gap-1.5">
           {/* Router Selector Pill (ONLY pill in Context Ribbon) */}
           <DropdownMenu.Root>
-            <DropdownMenu.Trigger asChild disabled={isCheckingRouters}>
+            <DropdownMenu.Trigger asChild disabled={routerSelectDisabled}>
               <button
                 type="button"
-                disabled={isCheckingRouters}
+                disabled={routerSelectDisabled}
                 aria-busy={isCheckingRouters}
                 aria-label="Pilih target router MikroTik"
                 className="inline-flex h-[28px] cursor-pointer items-center gap-1.5 rounded-[6px] border border-hairline bg-surface px-2.5 text-xs font-semibold text-ink transition-colors hover:bg-canvas disabled:cursor-wait disabled:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
@@ -188,7 +204,7 @@ export function CommandComposer({
           <button
             type="button"
             onClick={onRefreshRouters}
-            disabled={isCheckingRouters}
+            disabled={isCheckingRouters || isStreaming}
             aria-label="Segarkan status router"
             title="Cek ulang status router"
             className="flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-[6px] text-muted-ink transition-colors hover:bg-surface hover:text-ink disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
@@ -221,7 +237,8 @@ export function CommandComposer({
           <button
             type="button"
             onClick={onResetSandbox}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-xs font-medium text-muted-ink transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
+            disabled={isStreaming}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-xs font-medium text-muted-ink transition-colors hover:text-ink disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
           >
             <ArrowCounterClockwise
               weight="bold"
@@ -252,11 +269,12 @@ export function CommandComposer({
           ref={textareaRef}
           rows={3}
           value={brief}
+          disabled={isStreaming}
           onChange={(e) => onBriefChange(e.target.value)}
           onKeyDown={handleKeyDown}
           aria-label="Tulis kebutuhan jaringan atau tanyakan status router"
-          placeholder="Tulis kebutuhan jaringan atau tanyakan status router... Contoh: Buat 2 subnet untuk kos (penghuni & tamu limit 5M), isolasi tamu dari LAN."
-          className="w-full resize-none bg-transparent text-[14.5px] leading-[1.55] text-ink placeholder:text-muted-ink/75 outline-none"
+          placeholder={placeholder}
+          className="w-full resize-none bg-transparent text-[14.5px] leading-[1.55] text-ink placeholder:text-muted-ink/75 outline-none disabled:opacity-60"
         />
 
         <div className="flex items-center justify-between gap-3">
@@ -293,9 +311,14 @@ export function CommandComposer({
               </Tooltip.Portal>
             </Tooltip.Root>
 
-            {/* Read-Only Model Badge */}
-            <span className="px-1 font-mono text-xs font-medium text-muted-ink">
-              {modelDisplayLabel}
+            {/* Read-Only Model Badge (+ fallback indicator if active) */}
+            <span className="inline-flex items-center gap-1.5 px-1 font-mono text-xs font-medium text-muted-ink">
+              <span>{modelDisplayLabel}</span>
+              {fallbackTriggered && (
+                <span className="rounded bg-status-warn-bg px-1.5 py-0.5 text-xs font-medium text-status-warn">
+                  Fallback
+                </span>
+              )}
             </span>
           </div>
 
@@ -310,7 +333,18 @@ export function CommandComposer({
               disabled={!canSend}
               className="h-11 px-5 text-sm"
             >
-              Kirim
+              {isStreaming ? (
+                <>
+                  <CircleNotch
+                    weight="bold"
+                    className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <span>{streamingLabel}</span>
+                </>
+              ) : (
+                submitLabel
+              )}
             </Button>
           </div>
         </div>

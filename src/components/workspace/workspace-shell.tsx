@@ -7,11 +7,15 @@ import { SidebarSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import type { RouterTargetId } from "@/db/schema";
 import type { PublicRouterInfo } from "@/lib/router/types";
+import { useAgentSessionStream } from "@/hooks/use-agent-session-stream";
 import { Button } from "@/components/ui/button";
 import { SessionSidebar } from "@/components/workspace/session-sidebar";
 import { CommandComposer } from "@/components/workspace/command-composer";
 import { ArtifactPane } from "@/components/workspace/artifact-pane";
 import { BootstrapScriptModal } from "@/components/workspace/bootstrap-script-modal";
+import { StatusChip } from "@/components/workspace/status-chip";
+import { ChatFeed } from "@/components/workspace/chat-feed";
+import { StreamErrorBanner } from "@/components/workspace/stream-error-banner";
 import { cn } from "@/lib/utils";
 
 export interface WorkspaceShellProps {
@@ -48,6 +52,16 @@ function pickPreferredRouterId(routers: PublicRouterInfo[]): RouterTargetId {
   return firstOnline?.id ?? routers[0]?.id ?? "mock";
 }
 
+function formatModelName(raw: string | null, fallback: string): string {
+  if (!raw) return fallback;
+  return raw
+    .split("-")
+    .map((part) =>
+      /^[a-z]/.test(part) ? part[0].toUpperCase() + part.slice(1) : part
+    )
+    .join(" ");
+}
+
 export function WorkspaceShell({
   user,
   initialRouters,
@@ -67,11 +81,38 @@ export function WorkspaceShell({
 
   const [brief, setBrief] = React.useState("");
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const feedEndRef = React.useRef<HTMLDivElement>(null);
+
+  const { state: stream, startSession, sendReply, resetSession } =
+    useAgentSessionStream();
 
   const selectedRouter =
     routers.find((r) => r.id === selectedRouterId) ?? routers[0] ?? null;
 
-  // Non-blocking initial router probe so /workspace renders < 400ms (Doherty threshold)
+  const hasConversation = stream.feed.length > 0;
+  const activeModelLabel = formatModelName(
+    stream.modelUsed,
+    modelDisplayLabel
+  );
+
+  // Respect prefers-reduced-motion on auto-scroll
+  React.useEffect(() => {
+    if (
+      !hasConversation ||
+      typeof feedEndRef.current?.scrollIntoView !== "function"
+    ) {
+      return;
+    }
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    feedEndRef.current.scrollIntoView({
+      behavior: reduced ? "auto" : "smooth",
+    });
+  }, [hasConversation, stream.feed.length, stream.isStreaming]);
+
+  // Non-blocking initial router probe so /workspace paints instantly
   React.useEffect(() => {
     if (!initialProbeOnMount) return;
 
@@ -126,6 +167,7 @@ export function WorkspaceShell({
   }
 
   function handleResetNewSession() {
+    resetSession();
     setBrief("");
     textareaRef.current?.focus();
   }
@@ -146,19 +188,43 @@ export function WorkspaceShell({
     );
   }
 
-  function handleSendBrief(e?: React.FormEvent) {
+  async function handleSendBrief(e?: React.FormEvent) {
     e?.preventDefault();
-    if (!brief.trim()) return;
+    const trimmed = brief.trim();
+    if (!trimmed || stream.isStreaming) return;
     if (!selectedRouter?.online) {
       toast.error(
         "Router terpilih sedang offline. Pilih router lain atau aktifkan VM/VPS."
       );
       return;
     }
-    toast.info(
-      `Brief siap dikirim ke ${selectedRouter.label}. Streaming inspeksi agen akan dihubungkan pada tahap berikutnya.`
-    );
+
+    if (stream.sessionId && stream.status === "AWAIT_CLARIFY") {
+      await sendReply(trimmed, () => setBrief(""));
+    } else {
+      await startSession(selectedRouter.id, trimmed, () => setBrief(""));
+    }
   }
+
+  async function handleRetryLastError() {
+    const failed = stream.lastFailedAction;
+    if (!failed || stream.isStreaming) return;
+    if (failed.kind === "reply") {
+      await sendReply(failed.message, () => setBrief(""));
+    } else {
+      await startSession(failed.routerTarget, failed.brief, () => setBrief(""));
+    }
+  }
+
+  function handleQuickClarifyAnswer(answerText: string) {
+    setBrief(answerText);
+    textareaRef.current?.focus();
+  }
+
+  const composerPlaceholder =
+    stream.status === "AWAIT_CLARIFY"
+      ? "Tulis jawaban klarifikasi Anda di sini..."
+      : "Tulis kebutuhan jaringan atau tanyakan status router... Contoh: Buat 2 subnet untuk kos (penghuni & tamu limit 5M), isolasi tamu dari LAN.";
 
   return (
     <Tooltip.Provider delayDuration={200}>
@@ -216,8 +282,12 @@ export function WorkspaceShell({
                 /
               </span>
               <span className="truncate text-[13px] font-semibold text-ink">
-                Sesi Baru
+                {stream.sessionTitle ?? "Sesi Baru"}
               </span>
+              <StatusChip
+                status={stream.status}
+                isReadOnlyAnswer={stream.isReadOnlyAnswer}
+              />
             </div>
 
             <div className="flex shrink-0 items-center gap-2.5">
@@ -262,83 +332,155 @@ export function WorkspaceShell({
           />
 
           {/* Main Center Canvas */}
-          <main className="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
-            <div
-              aria-hidden="true"
-              className="landing-glow-warm pointer-events-none absolute top-[18%] left-1/2 h-[420px] w-[640px] -translate-x-1/2 rounded-full"
-            />
+          <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+            {!hasConversation ? (
+              <div className="relative flex flex-1 flex-col overflow-y-auto">
+                <div
+                  aria-hidden="true"
+                  className="landing-glow-warm pointer-events-none absolute top-[18%] left-1/2 h-[420px] w-[640px] -translate-x-1/2 rounded-full"
+                />
 
-            <div className="relative z-10 mx-auto flex w-full max-w-[720px] flex-1 flex-col justify-center border-x border-rail/80 px-4 py-10">
-              <div className="flex flex-col items-center gap-[22px]">
-                {/* Greeting Block */}
-                <div className="flex flex-col items-center gap-2.5 text-center">
-                  <div className="rounded-[10px] shadow-[0_6px_16px_rgba(255,30,1,0.16)]">
-                    <Image
-                      src="/rforge-logo.png"
-                      alt="Logo RForge"
-                      width={44}
-                      height={44}
-                      className="rounded-[10px]"
+                <div className="relative z-10 mx-auto flex w-full max-w-[720px] flex-1 flex-col justify-center border-x border-rail/80 px-4 py-10">
+                  <div className="flex flex-col items-center gap-[22px]">
+                    <div className="flex flex-col items-center gap-2.5 text-center">
+                      <div className="rounded-[10px] shadow-[0_6px_16px_rgba(255,30,1,0.16)]">
+                        <Image
+                          src="/rforge-logo.png"
+                          alt="Logo RForge"
+                          width={44}
+                          height={44}
+                          className="rounded-[10px]"
+                        />
+                      </div>
+                      <h1 className="text-[26px] font-bold tracking-[-0.028em] text-ink sm:text-[32px]">
+                        Konfigurasi MikroTik apa hari ini?
+                      </h1>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {PRESET_BRIEFS.map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => handleSelectPreset(preset.prompt)}
+                          className="h-8 cursor-pointer rounded-full border border-hairline bg-surface px-3.5 text-xs font-medium text-ink shadow-[0_1px_2px_rgba(13,13,13,0.04)] transition-colors motion-reduce:transition-none hover:border-forge-gunmetal/60 hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {stream.error && (
+                      <StreamErrorBanner
+                        message={stream.error.message}
+                        onRetry={
+                          stream.lastFailedAction
+                            ? handleRetryLastError
+                            : undefined
+                        }
+                        className="w-full max-w-[688px]"
+                      />
+                    )}
+
+                    <CommandComposer
+                      routers={routers}
+                      selectedRouter={selectedRouter}
+                      onSelectRouter={setSelectedRouterId}
+                      isCheckingRouters={isCheckingRouters}
+                      isStreaming={stream.isStreaming}
+                      streamingLabel="Memeriksa..."
+                      onRefreshRouters={refreshRouters}
+                      onOpenBootstrap={() => setBootstrapOpen(true)}
+                      onResetSandbox={handleResetSandboxClick}
+                      brief={brief}
+                      onBriefChange={setBrief}
+                      onSubmit={handleSendBrief}
+                      placeholder={composerPlaceholder}
+                      modelDisplayLabel={activeModelLabel}
+                      fallbackTriggered={stream.fallbackTriggered}
+                      textareaRef={textareaRef}
                     />
                   </div>
-                  <h1 className="text-[26px] font-bold tracking-[-0.028em] text-ink sm:text-[32px]">
-                    Konfigurasi MikroTik apa hari ini?
-                  </h1>
                 </div>
 
-                {/* 3 Full-Pill Preset Chips */}
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  {PRESET_BRIEFS.map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => handleSelectPreset(preset.prompt)}
-                      className="h-8 cursor-pointer rounded-full border border-hairline bg-surface px-3.5 text-xs font-medium text-ink shadow-[0_1px_2px_rgba(13,13,13,0.04)] transition-colors motion-reduce:transition-none hover:border-forge-gunmetal/60 hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
+                <div className="relative z-10 h-[44px] shrink-0 border-t border-rail">
+                  <div className="relative mx-auto flex h-full w-full max-w-[720px] items-center justify-center border-x border-rail/80 px-4">
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-[10px] left-0 -translate-x-1/2 select-none font-mono text-[14px] leading-none text-faint-ink"
                     >
-                      {preset.label}
-                    </button>
-                  ))}
+                      +
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-[10px] left-full -translate-x-1/2 select-none font-mono text-[14px] leading-none text-faint-ink"
+                    >
+                      +
+                    </span>
+                    <p className="text-xs text-faint-ink">
+                      Inspeksi baca-saja otomatis &middot; Persetujuan sebelum
+                      perubahan &middot; Auto-rollback aktif
+                    </p>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="flex-1 overflow-y-auto px-4 py-6">
+                  <div className="mx-auto flex w-full max-w-[688px] flex-col gap-5">
+                    <ChatFeed
+                      entries={stream.feed}
+                      isAwaitingClarify={stream.status === "AWAIT_CLARIFY"}
+                      onQuickAnswer={handleQuickClarifyAnswer}
+                    />
+
+                    {stream.error && (
+                      <StreamErrorBanner
+                        message={stream.error.message}
+                        onRetry={
+                          stream.lastFailedAction
+                            ? handleRetryLastError
+                            : undefined
+                        }
+                      />
+                    )}
+
+                    <div ref={feedEndRef} />
+                  </div>
                 </div>
 
-                {/* Unified Command Composer + Context Ribbon */}
-                <CommandComposer
-                  routers={routers}
-                  selectedRouter={selectedRouter}
-                  onSelectRouter={setSelectedRouterId}
-                  isCheckingRouters={isCheckingRouters}
-                  onRefreshRouters={refreshRouters}
-                  onOpenBootstrap={() => setBootstrapOpen(true)}
-                  onResetSandbox={handleResetSandboxClick}
-                  brief={brief}
-                  onBriefChange={setBrief}
-                  onSubmit={handleSendBrief}
-                  modelDisplayLabel={modelDisplayLabel}
-                  textareaRef={textareaRef}
-                />
+                <div className="shrink-0 border-t border-rail bg-canvas/95 px-4 py-3 backdrop-blur-xs">
+                  <div className="mx-auto flex w-full max-w-[688px] justify-center">
+                    <CommandComposer
+                      routers={routers}
+                      selectedRouter={selectedRouter}
+                      onSelectRouter={setSelectedRouterId}
+                      routerLocked={stream.status === "AWAIT_CLARIFY"}
+                      isCheckingRouters={isCheckingRouters}
+                      isStreaming={stream.isStreaming}
+                      streamingLabel={
+                        stream.status === "INSPECTING"
+                          ? "Memeriksa..."
+                          : "Menyusun..."
+                      }
+                      onRefreshRouters={refreshRouters}
+                      onOpenBootstrap={() => setBootstrapOpen(true)}
+                      onResetSandbox={handleResetSandboxClick}
+                      brief={brief}
+                      onBriefChange={setBrief}
+                      onSubmit={handleSendBrief}
+                      placeholder={composerPlaceholder}
+                      submitLabel={
+                        stream.status === "AWAIT_CLARIFY" ? "Jawab" : "Kirim"
+                      }
+                      modelDisplayLabel={activeModelLabel}
+                      fallbackTriggered={stream.fallbackTriggered}
+                      textareaRef={textareaRef}
+                    />
+                  </div>
+                </div>
               </div>
-            </div>
-
-            {/* Clean Bottom Architectural Rail with Crosshairs */}
-            <div className="relative z-10 h-[44px] shrink-0 border-t border-rail">
-              <div className="relative mx-auto flex h-full w-full max-w-[720px] items-center justify-center border-x border-rail/80 px-4">
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -top-[10px] left-0 -translate-x-1/2 select-none font-mono text-[14px] leading-none text-faint-ink"
-                >
-                  +
-                </span>
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute -top-[10px] left-full -translate-x-1/2 select-none font-mono text-[14px] leading-none text-faint-ink"
-                >
-                  +
-                </span>
-                <p className="text-xs text-faint-ink">
-                  Inspeksi baca-saja otomatis &middot; Persetujuan sebelum
-                  perubahan &middot; Auto-rollback aktif
-                </p>
-              </div>
-            </div>
+            )}
           </main>
 
           <ArtifactPane

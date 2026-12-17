@@ -1,0 +1,195 @@
+"use client";
+
+import * as React from "react";
+import { Info, ShieldWarning, Warning } from "@phosphor-icons/react";
+import type { FeedEntry } from "@/hooks/use-agent-session-stream";
+import type { AnswerFinding } from "@/lib/agent/schemas";
+import { ToolCallSummary } from "@/components/workspace/tool-call-summary";
+import { cn } from "@/lib/utils";
+
+export interface ChatFeedProps {
+  entries: FeedEntry[];
+  isAwaitingClarify?: boolean;
+  onQuickAnswer?: (answerText: string) => void;
+}
+
+function FindingRow({ finding }: { finding: AnswerFinding }) {
+  const meta =
+    finding.severity === "critical"
+      ? {
+          icon: ShieldWarning,
+          label: "Kritis",
+          cls: "border-forge-primary-depth bg-status-risk-bg text-status-risk",
+        }
+      : finding.severity === "warning"
+        ? {
+            icon: Warning,
+            label: "Peringatan",
+            cls: "border-status-warn bg-status-warn-bg text-status-warn",
+          }
+        : {
+            icon: Info,
+            label: "Info",
+            cls: "border-hairline bg-subtle text-muted-ink",
+          };
+
+  const Icon = meta.icon;
+
+  return (
+    <div className={cn("rounded-lg border-l-4 px-3.5 py-2.5 text-sm", meta.cls)}>
+      <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide">
+        <Icon weight="bold" className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span>{meta.label}</span>
+        <span aria-hidden="true">&middot;</span>
+        <span className="normal-case font-semibold text-ink">
+          {finding.title}
+        </span>
+      </div>
+      <p className="mt-1 text-xs leading-relaxed text-ink">{finding.detail}</p>
+    </div>
+  );
+}
+
+/**
+ * Chronological workspace feed per docs/05-ui-design-system.md §5.3 #2:
+ * - User messages: right-aligned soft bubble (max-w 78%, rounded 16px)
+ * - Tool summaries: 1-line borderless collapsible
+ * - AI prose: rendered directly on canvas without card box
+ */
+export function ChatFeed({
+  entries,
+  isAwaitingClarify = false,
+  onQuickAnswer,
+}: ChatFeedProps) {
+  let lastClarifyIndex = -1;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i].kind === "clarify") {
+      lastClarifyIndex = i;
+      break;
+    }
+  }
+
+  return (
+    <div className="flex w-full flex-col gap-5">
+      {entries.map((entry, entryIndex) => {
+        if (entry.kind === "user") {
+          return (
+            <div key={entry.id} className="flex justify-end">
+              <div className="max-w-[78%] rounded-[16px] bg-subtle px-4 py-2.5 text-sm leading-relaxed text-ink">
+                <p className="whitespace-pre-wrap">{entry.text}</p>
+              </div>
+            </div>
+          );
+        }
+
+        if (entry.kind === "tools") {
+          return (
+            <ToolCallSummary
+              key={entry.id}
+              tools={entry.tools}
+              isRunning={entry.isRunning}
+              phaseMessage={entry.phaseMessage}
+            />
+          );
+        }
+
+        if (entry.kind === "answer") {
+          const { answer } = entry;
+          return (
+            <div
+              key={entry.id}
+              className="space-y-3.5 text-sm leading-relaxed text-ink"
+            >
+              <p className="whitespace-pre-wrap">{answer.summary}</p>
+
+              {answer.findings.length > 0 && (
+                <div className="space-y-2">
+                  {answer.findings.map((finding, idx) => (
+                    <FindingRow
+                      key={`${finding.title}-${idx}`}
+                      finding={finding}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {answer.recommendations.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-muted-ink">
+                    Rekomendasi:
+                  </p>
+                  <ul className="space-y-1 text-sm text-ink">
+                    {answer.recommendations.map((rec, idx) => (
+                      <li key={idx} className="flex gap-2">
+                        <span aria-hidden="true" className="text-muted-ink">
+                          &bull;
+                        </span>
+                        <span>{rec}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        const { clarify } = entry;
+        const showQuickDefault =
+          isAwaitingClarify &&
+          entryIndex === lastClarifyIndex &&
+          Boolean(onQuickAnswer);
+
+        return (
+          <div
+            key={entry.id}
+            className="space-y-3.5 text-sm leading-relaxed text-ink"
+          >
+            <p className="whitespace-pre-wrap text-ink">
+              {clarify.contextSummary}
+            </p>
+
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold text-muted-ink">
+                Sebelum rencana disusun, mohon konfirmasi hal berikut:
+              </p>
+              <ol className="space-y-2.5">
+                {clarify.questions.map((q, idx) => (
+                  <li key={q.id} className="space-y-1">
+                    <p className="text-sm font-medium text-ink">
+                      {idx + 1}. {q.question}
+                    </p>
+                    <p className="pl-4 text-xs text-muted-ink">
+                      Rekomendasi default:{" "}
+                      <span className="font-mono text-ink">
+                        {q.recommendedDefault}
+                      </span>
+                    </p>
+                  </li>
+                ))}
+              </ol>
+
+              {showQuickDefault && onQuickAnswer && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onQuickAnswer(
+                        clarify.questions
+                          .map((q) => `${q.question}: ${q.recommendedDefault}`)
+                          .join("; ")
+                      )
+                    }
+                    className="cursor-pointer rounded-full border border-hairline bg-surface px-3.5 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
+                  >
+                    Gunakan semua rekomendasi default
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}

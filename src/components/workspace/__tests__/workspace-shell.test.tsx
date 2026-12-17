@@ -177,4 +177,220 @@ describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("streams read-only answer via SSE, hides preset chips & status chip, and preserves input on 429 error", async () => {
+    // 1. Test Forgiveness on HTTP 429 rate limit: user input MUST remain intact
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          code: "RATE_LIMITED",
+          error: "Batas maksimal 10 sesi per 15 menit tercapai.",
+        }),
+        { status: 429, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    render(
+      <WorkspaceShell
+        user={{
+          id: "u1",
+          name: "demo_teknisi",
+          email: "demo@rforge.dev",
+        }}
+        initialRouters={MOCK_ROUTERS}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    const textarea = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    }) as HTMLTextAreaElement;
+    fireEvent.change(textarea, {
+      target: { value: "Port mana yang kosong di router ini?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/10 sesi/i);
+    });
+    // Input preserved on error (Forgiveness)
+    expect(textarea.value).toBe("Port mana yang kosong di router ini?");
+    expect(
+      screen.getByRole("button", { name: /Coba Lagi/i })
+    ).toBeInTheDocument();
+
+    // 2. Retry succeeds with SSE stream -> Preset Chips disappear, answer renders, StatusChip stays hidden for answer
+    const ssePayload = [
+      `event: session_created\ndata: ${JSON.stringify({ sessionId: "s-1", status: "INSPECTING", title: "Port mana yang kosong" })}\n\n`,
+      `event: tool_call_done\ndata: ${JSON.stringify({ toolName: "get_topology", label: "Memeriksa topologi & interface", summary: "RouterOS v7.25.3 · 4 interface", durationMs: 42, status: "ok" })}\n\n`,
+      `event: answer_ready\ndata: ${JSON.stringify({
+        session: {
+          id: "s-1",
+          title: "Port mana yang kosong",
+          routerTarget: "chr-local",
+          status: "DONE",
+          brief: "Port mana yang kosong di router ini?",
+          modelUsed: "gemini-3.8-flash",
+          fallbackTriggered: false,
+          revisionCount: 0,
+        },
+        answer: {
+          type: "answer",
+          summary: "Port ether3 kosong dan siap dipakai.",
+          findings: [],
+          recommendations: [],
+        },
+      })}\n\n`,
+    ].join("");
+
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode(ssePayload));
+        controller.close();
+      },
+    });
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Coba Lagi/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Port ether3 kosong dan siap dipakai\./i)
+      ).toBeInTheDocument();
+    });
+
+    // Preset chips hidden once conversation starts
+    expect(
+      screen.queryByRole("button", {
+        name: /Setup Kos 12 Kamar \(2 Subnet \+ Isolasi\)/i,
+      })
+    ).not.toBeInTheDocument();
+    // StatusChip hidden for read-only answer
+    expect(screen.queryByText(/Terverifikasi/i)).not.toBeInTheDocument();
+  });
+
+  it("preserves user input on mid-stream SSE event:error (Forgiveness) and preserves AWAIT_CLARIFY on reply failure", async () => {
+    const encoder = new TextEncoder();
+
+    // 1. Mid-stream SSE error must NOT wipe Composer input
+    const errStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: session_created\ndata: ${JSON.stringify({ sessionId: "s-err", status: "INSPECTING", title: "Audit" })}\n\n` +
+              `event: error\ndata: ${JSON.stringify({ code: "LLM_RATE_LIMIT", message: "Kuota Gemini penuh." })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(errStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      })
+    );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    const textarea = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    }) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Atur kos 10 kamar" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Kuota Gemini penuh/i);
+    });
+    // Mid-stream Forgiveness: input MUST remain intact
+    expect(textarea.value).toBe("Atur kos 10 kamar");
+
+    // 2. Clarify succeeds, then failed reply preserves AWAIT_CLARIFY status & reply input
+    const clarifyStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: clarify_needed\ndata: ${JSON.stringify({
+              session: {
+                id: "s-clr",
+                title: "Atur kos 10 kamar",
+                routerTarget: "chr-local",
+                status: "AWAIT_CLARIFY",
+                brief: "Atur kos 10 kamar",
+                revisionCount: 0,
+              },
+              clarify: {
+                contextSummary: "CHR v7.25.3 terdeteksi dengan ether3 kosong.",
+                questions: [
+                  {
+                    id: "q1",
+                    question: "Batas bandwidth tamu?",
+                    recommendedDefault: "5M/5M",
+                  },
+                ],
+              },
+            })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(clarifyStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      })
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Coba Lagi/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Menunggu klarifikasi")).toBeInTheDocument();
+    });
+
+    // Reply fails with mid-stream error -> must stay on "Menunggu klarifikasi" and keep reply text
+    const failedReplyStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: error\ndata: ${JSON.stringify({ code: "AGENT_EXECUTION_ERROR", message: "Gagal memproses balasan." })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(failedReplyStream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      })
+    );
+
+    const dockedTextarea = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    }) as HTMLTextAreaElement;
+    fireEvent.change(dockedTextarea, { target: { value: "Tamu 5M/5M" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Jawab$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /Gagal memproses balasan/i
+      );
+    });
+    expect(dockedTextarea.value).toBe("Tamu 5M/5M");
+    expect(screen.getByText("Menunggu klarifikasi")).toBeInTheDocument();
+  });
 });
