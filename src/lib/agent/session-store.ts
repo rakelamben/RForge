@@ -22,6 +22,7 @@ import type {
   ClarifyQaEntry,
   PlanOutput,
   RouterFacts,
+  ValidationResult,
 } from "./schemas";
 
 export interface StoredClarifyState {
@@ -40,6 +41,7 @@ export interface StoredSessionRecord {
   routerFacts: RouterFacts | null;
   agentAnswer: string | null;
   plan: PlanOutput | null;
+  validation: ValidationResult | null;
   revisionCount: number;
   activeProposalId: string | null;
   activeRunId: string | null;
@@ -62,7 +64,7 @@ export interface StoredProposalRecord {
   factsFingerprint: string | null;
   expiresAt: Date | null;
   plan: PlanOutput | null;
-  validation: unknown;
+  validation: ValidationResult | null;
   appliedResources: unknown[];
   verification: unknown;
   revisionCount: number;
@@ -106,6 +108,7 @@ export type SessionUpdatePatch = Partial<{
   routerFacts: RouterFacts | null;
   agentAnswer: string | null;
   plan: PlanOutput | null;
+  validation: ValidationResult | null;
   revisionCount: number;
   activeProposalId: string | null;
 }>;
@@ -120,7 +123,7 @@ export type ProposalUpdatePatch = Partial<{
   factsFingerprint: string | null;
   expiresAt: Date | null;
   plan: PlanOutput | null;
-  validation: unknown;
+  validation: ValidationResult | null;
   appliedResources: unknown[];
   verification: unknown;
   revisionCount: number;
@@ -161,6 +164,7 @@ export interface SessionStore {
     factsFingerprint?: string | null;
     expiresAt?: Date | null;
     plan?: PlanOutput | null;
+    validation?: ValidationResult | null;
   }): Promise<StoredProposalRecord>;
   getProposalById(proposalId: string): Promise<StoredProposalRecord | null>;
   getActiveProposalForSession(
@@ -220,6 +224,7 @@ function mapSessionRow(
     routerFacts: (row.routerFacts as RouterFacts | null) ?? null,
     agentAnswer: row.agentAnswer,
     plan: (row.plan as PlanOutput | null) ?? null,
+    validation: (row.validation as ValidationResult | null) ?? null,
     revisionCount: row.revisionCount,
     activeProposalId: row.activeProposalId ?? null,
     activeRunId: row.activeRunId ?? null,
@@ -246,7 +251,7 @@ function mapProposalRow(
     factsFingerprint: row.factsFingerprint ?? null,
     expiresAt: row.expiresAt ?? null,
     plan: (row.plan as PlanOutput | null) ?? null,
-    validation: row.validation ?? null,
+    validation: (row.validation as ValidationResult | null) ?? null,
     appliedResources: Array.isArray(row.appliedResources)
       ? (row.appliedResources as unknown[])
       : [],
@@ -396,6 +401,7 @@ export class DrizzleSessionStore implements SessionStore {
     factsFingerprint?: string | null;
     expiresAt?: Date | null;
     plan?: PlanOutput | null;
+    validation?: ValidationResult | null;
   }): Promise<StoredProposalRecord> {
     const [row] = await db
       .insert(changeProposals)
@@ -410,6 +416,7 @@ export class DrizzleSessionStore implements SessionStore {
         factsFingerprint: input.factsFingerprint ?? null,
         expiresAt: input.expiresAt ?? null,
         plan: input.plan ?? null,
+        validation: input.validation ?? null,
       })
       .returning();
 
@@ -598,6 +605,7 @@ export class InMemorySessionStore implements SessionStore {
       routerFacts: null,
       agentAnswer: null,
       plan: null,
+      validation: null,
       revisionCount: 0,
       activeProposalId: null,
       activeRunId: null,
@@ -691,6 +699,7 @@ export class InMemorySessionStore implements SessionStore {
     factsFingerprint?: string | null;
     expiresAt?: Date | null;
     plan?: PlanOutput | null;
+    validation?: ValidationResult | null;
   }): Promise<StoredProposalRecord> {
     const now = new Date();
     const record: StoredProposalRecord = {
@@ -706,7 +715,7 @@ export class InMemorySessionStore implements SessionStore {
       factsFingerprint: input.factsFingerprint ?? null,
       expiresAt: input.expiresAt ?? null,
       plan: input.plan ?? null,
-      validation: null,
+      validation: input.validation ?? null,
       appliedResources: [],
       verification: null,
       revisionCount: 0,

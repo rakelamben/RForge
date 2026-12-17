@@ -42,100 +42,144 @@ export const ClarifyOutputSchema = z.object({
   questions: z.array(ClarifyQuestionSchema).min(1).max(3),
 });
 
-// 8 Canonical Intents v1 (shared forward with Ticket 04 Validator & Ticket 05 Compiler)
+export const MAX_CANONICAL_REVISIONS = 10;
+export const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(value: string): boolean {
+  return UUID_PATTERN.test(value);
+}
+
+// 8 Canonical Intent Categories v1 (9 step schemas; strict mode rejects wild/rogue fields)
 const BaseStepFields = {
   stepId: z.string().min(1),
   humanSummary: z.string().min(1),
 };
 
-export const CreateBridgeStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("create_bridge"),
-  params: z.object({
-    name: z.string().min(1),
-    ports: z.array(z.string().min(1)),
-  }),
-});
+export const CreateBridgeStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("create_bridge"),
+    params: z
+      .object({
+        name: z.string().min(1),
+        ports: z.array(z.string().min(1)),
+      })
+      .strict(),
+  })
+  .strict();
 
-export const AddIpAddressStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("add_ip_address"),
-  params: z.object({
-    interface: z.string().min(1),
-    addressCidr: z.string().min(1),
-  }),
-});
+export const AddIpAddressStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("add_ip_address"),
+    params: z
+      .object({
+        interface: z.string().min(1),
+        addressCidr: z.string().min(1),
+      })
+      .strict(),
+  })
+  .strict();
 
-export const SetupDhcpServerStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("setup_dhcp_server"),
-  params: z.object({
-    interface: z.string().min(1),
-    networkCidr: z.string().min(1),
-    gatewayIp: z.string().min(1),
-    poolRange: z.string().min(1),
-    dnsServers: z.array(z.string()).optional(),
-  }),
-});
+export const SetupDhcpServerStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("setup_dhcp_server"),
+    params: z
+      .object({
+        interface: z.string().min(1),
+        networkCidr: z.string().min(1),
+        gatewayIp: z.string().min(1),
+        poolRange: z.string().min(1),
+        dnsServers: z.array(z.string()).optional(),
+      })
+      .strict(),
+  })
+  .strict();
 
-export const AddNatMasqueradeStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("add_nat_masquerade"),
-  params: z.object({
-    outInterface: z.string().min(1),
-  }),
-});
+export const AddNatMasqueradeStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("add_nat_masquerade"),
+    params: z
+      .object({
+        outInterface: z.string().min(1),
+      })
+      .strict(),
+  })
+  .strict();
 
-export const SetDnsServersStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("set_dns_servers"),
-  params: z.object({
-    servers: z.array(z.string().min(1)).min(1),
-    allowRemoteRequests: z.boolean(),
-  }),
-});
+export const SetDnsServersStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("set_dns_servers"),
+    params: z
+      .object({
+        servers: z.array(z.string().min(1)).min(1),
+        allowRemoteRequests: z.boolean(),
+      })
+      .strict(),
+  })
+  .strict();
 
-export const AddSimpleQueueStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("add_simple_queue"),
-  params: z.object({
-    name: z.string().min(1),
-    targetCidr: z.string().min(1),
-    maxLimitUpload: z.string().min(1),
-    maxLimitDownload: z.string().min(1),
-  }),
-});
+export const AddSimpleQueueStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("add_simple_queue"),
+    params: z
+      .object({
+        name: z.string().min(1),
+        targetCidr: z.string().min(1),
+        maxLimitUpload: z.string().min(1),
+        maxLimitDownload: z.string().min(1),
+      })
+      .strict(),
+  })
+  .strict();
 
-export const IsolateSubnetStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("isolate_subnet"),
-  params: z.object({
-    sourceSubnet: z.string().min(1),
-    blockedTargetSubnets: z.array(z.string().min(1)).min(1),
-  }),
-});
+export const IsolateSubnetStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("isolate_subnet"),
+    params: z
+      .object({
+        sourceSubnet: z.string().min(1),
+        blockedTargetSubnets: z.array(z.string().min(1)).min(1),
+      })
+      .strict(),
+  })
+  .strict();
 
-export const BlockMgmtFromSubnetStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("block_mgmt_from_subnet"),
-  params: z.object({
-    sourceSubnet: z.string().min(1),
-    ports: z.array(z.number().int().positive()).optional(),
-  }),
-});
+export const BlockMgmtFromSubnetStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("block_mgmt_from_subnet"),
+    params: z
+      .object({
+        sourceSubnet: z.string().min(1),
+        ports: z.array(z.number().int().positive()).optional(),
+      })
+      .strict(),
+  })
+  .strict();
 
-export const ConfigureWifiStepSchema = z.object({
-  ...BaseStepFields,
-  intent: z.literal("configure_wifi"),
-  params: z.object({
-    masterSsid: z.string().min(1),
-    passphrase: z.string().min(8),
-    bridge: z.string().min(1),
-    guestSsid: z.string().optional(),
-    guestPassphrase: z.string().optional(),
-    guestBridge: z.string().optional(),
-  }),
-});
+export const ConfigureWifiStepSchema = z
+  .object({
+    ...BaseStepFields,
+    intent: z.literal("configure_wifi"),
+    params: z
+      .object({
+        masterSsid: z.string().min(1),
+        passphrase: z.string().min(8),
+        bridge: z.string().min(1),
+        guestSsid: z.string().optional(),
+        guestPassphrase: z.string().optional(),
+        guestBridge: z.string().optional(),
+      })
+      .strict(),
+  })
+  .strict();
 
 export const IntentStepSchema = z.discriminatedUnion("intent", [
   CreateBridgeStepSchema,
@@ -149,13 +193,15 @@ export const IntentStepSchema = z.discriminatedUnion("intent", [
   ConfigureWifiStepSchema,
 ]);
 
-export const PlanOutputSchema = z.object({
-  type: z.literal("plan"),
-  summary: z.string().min(1),
-  assumptions: z.array(z.string()).default([]),
-  unsupportedNotes: z.array(z.string()).default([]),
-  steps: z.array(IntentStepSchema).min(1),
-});
+export const PlanOutputSchema = z
+  .object({
+    type: z.literal("plan"),
+    summary: z.string().min(1),
+    assumptions: z.array(z.string()).default([]),
+    unsupportedNotes: z.array(z.string()).default([]),
+    steps: z.array(IntentStepSchema).min(1),
+  })
+  .strict();
 
 export const AgentOutputSchema = z.discriminatedUnion("type", [
   AnswerOutputSchema,
@@ -309,6 +355,44 @@ export interface ToolCallLog {
   warnings?: string[];
 }
 
+export interface RestCallPreview {
+  method: "PUT" | "POST" | "PATCH";
+  endpoint: string;
+  payload: Record<string, string>;
+}
+
+export interface BeforeAfterDiff {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface ValidatedStepPreview {
+  stepId: string;
+  humanSummary: string;
+  actionKind: "add" | "modify" | "skip";
+  risk: "normal" | "high";
+  willSkip: boolean;
+  skipReason?: string;
+  routerOsMenu: string;
+  routerOsSubtext: string;
+  restCalls: RestCallPreview[];
+  beforeAfter?: BeforeAfterDiff[];
+  rollbackNote: string;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  highestRisk: "normal" | "high";
+  requiresSecondConfirm: boolean;
+  highRiskStepCount: number;
+  activeStepCount: number;
+  skippedStepCount: number;
+  stepPreviews: ValidatedStepPreview[];
+}
+
 export interface ChangeProposalView {
   id: string;
   routerTarget: RouterTargetId;
@@ -319,6 +403,8 @@ export interface ChangeProposalView {
   revisionCount: number;
   factsFingerprint?: string | null;
   expiresAt?: string | null;
+  plan?: PlanOutput | null;
+  validation?: ValidationResult | null;
 }
 
 export interface SessionMessageView {
@@ -344,6 +430,8 @@ export interface SessionView {
   answer?: AnswerOutput;
   clarify?: ClarifyOutput;
   clarifyQa?: ClarifyQaEntry[];
+  plan?: PlanOutput | null;
+  validation?: ValidationResult | null;
   messages?: SessionMessageView[];
 }
 
@@ -352,9 +440,11 @@ export type SseEventName =
   | "phase_changed"
   | "tool_call_started"
   | "tool_call_done"
+  | "self_correction"
   | "system_notice"
   | "answer_ready"
   | "clarify_needed"
+  | "plan_ready"
   | "error";
 
 export type SseEventPayloadMap = {
@@ -372,6 +462,11 @@ export type SseEventPayloadMap = {
     label: string;
   };
   tool_call_done: ToolCallLog;
+  self_correction: {
+    attempt: number;
+    maxAttempts: number;
+    errors: string[];
+  };
   system_notice: {
     text: string;
     session?: SessionView;
@@ -383,6 +478,15 @@ export type SseEventPayloadMap = {
   clarify_needed: {
     session: SessionView;
     clarify: ClarifyOutput;
+  };
+  plan_ready: {
+    session: SessionView;
+    proposal: ChangeProposalView;
+    plan: PlanOutput;
+    validation: ValidationResult;
+    routerFindings: string[];
+    highRiskSummary?: string;
+    isRevision?: boolean;
   };
   error: {
     code: string;

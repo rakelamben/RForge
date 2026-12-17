@@ -3,19 +3,24 @@ import { requireApiSession } from "@/lib/api-auth";
 import { createRouterClient } from "@/lib/router/factory";
 import { getRouterProfile } from "@/lib/router/registry";
 import { createLlmGateway, isGeminiConfigured } from "@/lib/llm/factory";
-import { ReplySessionRequestSchema } from "@/lib/agent/schemas";
+import {
+  isValidUuid,
+  MAX_CANONICAL_REVISIONS,
+  ReplySessionRequestSchema,
+} from "@/lib/agent/schemas";
 import {
   isRunLeaseActive,
   MUTATION_PROPOSAL_STATUSES,
 } from "@/lib/agent/facts-fingerprint";
 import { DrizzleSessionStore } from "@/lib/agent/session-store";
 import { createSseResponse, parseJsonRequestBody } from "@/lib/agent/sse";
-import { runSessionTurn } from "@/lib/agent/orchestrator";
+import {
+  resolveTurnRoute,
+  runSessionTurn,
+  type ResolvedTurnRoute,
+} from "@/lib/agent/orchestrator";
 
 export const maxDuration = 60;
-
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(
   request: Request,
@@ -25,7 +30,7 @@ export async function POST(
   if (response) return response;
 
   const { id } = await context.params;
-  if (!UUID_PATTERN.test(id)) {
+  if (!isValidUuid(id)) {
     return NextResponse.json(
       { error: "Format ID sesi tidak valid." },
       { status: 400 }
@@ -55,7 +60,6 @@ export async function POST(
     );
   }
 
-  // Self-healing run lease check: only block if a lease is genuinely active and NOT expired
   if (isRunLeaseActive(existing.activeRunKind, existing.activeRunExpiresAt)) {
     return NextResponse.json(
       {
@@ -102,8 +106,47 @@ export async function POST(
     );
   }
 
-  const routerClient = createRouterClient(profile);
   const llmGateway = createLlmGateway();
+
+  // At 10/10 revisions, classify through the 2-Layer Turn Router FIRST so ONLY
+  // `plan_revision` returns HTTP 429, while `ask_about_plan`, `general_chat`,
+  // `cancel_proposal`, and topic switches continue cleanly (zero duplicate LLM call).
+  let preResolvedRoute: ResolvedTurnRoute | undefined;
+  if (
+    activeProposal?.status === "AWAIT_APPROVAL" &&
+    activeProposal.revisionCount >= MAX_CANONICAL_REVISIONS
+  ) {
+    try {
+      preResolvedRoute = await resolveTurnRoute({
+        message: parsed.data.message,
+        action: parsed.data.action,
+        routerLabel: profile.label,
+        activeProposal,
+        sessionFacts: existing.routerFacts,
+        llmGateway,
+      });
+    } catch {
+      return NextResponse.json(
+        {
+          code: "REVISION_LIMIT_REACHED",
+          error: `Batas maksimal ${MAX_CANONICAL_REVISIONS} revisi per rencana telah tercapai. Silakan Approve, Tolak, atau mulai sesi baru.`,
+        },
+        { status: 429 }
+      );
+    }
+
+    if (preResolvedRoute.intent === "plan_revision") {
+      return NextResponse.json(
+        {
+          code: "REVISION_LIMIT_REACHED",
+          error: `Batas maksimal ${MAX_CANONICAL_REVISIONS} revisi per rencana telah tercapai. Silakan Approve, Tolak, atau mulai sesi baru.`,
+        },
+        { status: 429 }
+      );
+    }
+  }
+
+  const routerClient = createRouterClient(profile);
 
   return createSseResponse((emit) =>
     runSessionTurn({
@@ -112,6 +155,7 @@ export async function POST(
       message: parsed.data.message,
       action: parsed.data.action,
       clientMessageId: parsed.data.clientMessageId,
+      preResolvedRoute,
       routerClient,
       llmGateway,
       store,

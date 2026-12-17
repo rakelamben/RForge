@@ -4,10 +4,13 @@ import * as React from "react";
 import type { AgentSessionStatus, RouterTargetId } from "@/db/schema";
 import type {
   AnswerOutput,
+  ChangeProposalView,
   ClarifyOutput,
+  PlanOutput,
   SessionView,
   SseEventPayloadMap,
   ToolCallLog,
+  ValidationResult,
 } from "@/lib/agent/schemas";
 import { extractSseMessages } from "@/lib/agent/sse";
 
@@ -28,10 +31,21 @@ export type FeedEntry =
       tools: ActiveToolProgress[];
       isRunning: boolean;
       phaseMessage: string;
+      validationNote?: string;
     }
   | { id: string; kind: "system_notice"; text: string }
   | { id: string; kind: "answer"; answer: AnswerOutput }
-  | { id: string; kind: "clarify"; clarify: ClarifyOutput };
+  | { id: string; kind: "clarify"; clarify: ClarifyOutput }
+  | {
+      id: string;
+      kind: "plan";
+      proposal: ChangeProposalView;
+      plan: PlanOutput;
+      validation: ValidationResult;
+      routerFindings: string[];
+      highRiskSummary?: string;
+      isRevision?: boolean;
+    };
 
 export interface AgentStreamState {
   sessionId: string | null;
@@ -43,11 +57,16 @@ export interface AgentStreamState {
   phaseMessage: string | null;
   modelUsed: string | null;
   fallbackTriggered: boolean;
+  revisionCount: number;
+  activeProposal: ChangeProposalView | null;
+  activePlan: PlanOutput | null;
+  activeValidation: ValidationResult | null;
   feed: FeedEntry[];
   error: { code: string; message: string } | null;
   lastFailedAction:
     | { kind: "start"; routerTarget: RouterTargetId; brief: string }
     | { kind: "reply"; message: string }
+    | { kind: "reject" }
     | null;
 }
 
@@ -61,6 +80,10 @@ const INITIAL_STATE: AgentStreamState = {
   phaseMessage: null,
   modelUsed: null,
   fallbackTriggered: false,
+  revisionCount: 0,
+  activeProposal: null,
+  activePlan: null,
+  activeValidation: null,
   feed: [],
   error: null,
   lastFailedAction: null,
@@ -89,6 +112,11 @@ type SseAction =
     }
   | {
       type: "SSE_EVENT";
+      event: "self_correction";
+      payload: SseEventPayloadMap["self_correction"];
+    }
+  | {
+      type: "SSE_EVENT";
       event: "system_notice";
       payload: SseEventPayloadMap["system_notice"];
     }
@@ -101,6 +129,11 @@ type SseAction =
       type: "SSE_EVENT";
       event: "clarify_needed";
       payload: SseEventPayloadMap["clarify_needed"];
+    }
+  | {
+      type: "SSE_EVENT";
+      event: "plan_ready";
+      payload: SseEventPayloadMap["plan_ready"];
     };
 
 type Action =
@@ -110,7 +143,13 @@ type Action =
       userText?: string;
       includeToolsPlaceholder: boolean;
     }
+  | { type: "START_REJECT" }
   | SseAction
+  | {
+      type: "PROPOSAL_REJECTED";
+      session: SessionView;
+      noticeText: string;
+    }
   | {
       type: "STREAM_ERROR";
       code: string;
@@ -203,6 +242,11 @@ function applyTerminalSessionUpdate(
     phaseMessage: null,
     modelUsed: session.modelUsed ?? state.modelUsed,
     fallbackTriggered: session.fallbackTriggered ?? false,
+    revisionCount: session.revisionCount ?? state.revisionCount,
+    activeProposal:
+      session.activeProposal !== undefined
+        ? session.activeProposal
+        : state.activeProposal,
     error: null,
     lastFailedAction: null,
     feed: [...finishedFeed, newEntry],
@@ -256,6 +300,16 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         feed: nextFeed,
       };
     }
+
+    case "START_REJECT":
+      return {
+        ...state,
+        previousStatusBeforeRequest: state.status,
+        isStreaming: true,
+        phaseMessage: "Menolak rencana...",
+        error: null,
+        lastFailedAction: null,
+      };
 
     case "SSE_EVENT": {
       switch (action.event) {
@@ -322,6 +376,17 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
             }),
           };
 
+        case "self_correction":
+          return {
+            ...state,
+            status: "VALIDATING",
+            phaseMessage: `Memperbaiki konflik rencana otomatis (${action.payload.attempt}/${action.payload.maxAttempts})...`,
+            feed: updateLatestToolsEntry(state.feed, (entry) => ({
+              ...entry,
+              phaseMessage: `Perbaikan otomatis ${action.payload.attempt}/${action.payload.maxAttempts}...`,
+            })),
+          };
+
         case "system_notice":
           return {
             ...state,
@@ -335,12 +400,27 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
             ],
           };
 
-        case "answer_ready":
-          return applyTerminalSessionUpdate(state, action.payload.session, true, {
-            id: nextId("ans"),
-            kind: "answer",
-            answer: action.payload.answer,
-          });
+        case "answer_ready": {
+          const next = applyTerminalSessionUpdate(
+            state,
+            action.payload.session,
+            true,
+            {
+              id: nextId("ans"),
+              kind: "answer",
+              answer: action.payload.answer,
+            }
+          );
+          if (!action.payload.session.activeProposal) {
+            return {
+              ...next,
+              activeProposal: null,
+              activePlan: null,
+              activeValidation: null,
+            };
+          }
+          return next;
+        }
 
         case "clarify_needed":
           return applyTerminalSessionUpdate(
@@ -353,23 +433,78 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
               clarify: action.payload.clarify,
             }
           );
+
+        case "plan_ready": {
+          const annotatedFeed = updateLatestToolsEntry(state.feed, (entry) => ({
+            ...entry,
+            validationNote: "0 konflik",
+          }));
+          const next = applyTerminalSessionUpdate(
+            { ...state, feed: annotatedFeed },
+            action.payload.session,
+            false,
+            {
+              id: nextId("pln"),
+              kind: "plan",
+              proposal: action.payload.proposal,
+              plan: action.payload.plan,
+              validation: action.payload.validation,
+              routerFindings: action.payload.routerFindings,
+              highRiskSummary: action.payload.highRiskSummary,
+              isRevision: action.payload.isRevision,
+            }
+          );
+          return {
+            ...next,
+            revisionCount: action.payload.proposal.revisionCount,
+            activeProposal: action.payload.proposal,
+            activePlan: action.payload.plan,
+            activeValidation: action.payload.validation,
+          };
+        }
       }
     }
+
+    case "PROPOSAL_REJECTED":
+      return {
+        ...state,
+        status: action.session.status,
+        previousStatusBeforeRequest: null,
+        activeProposal: null,
+        activePlan: null,
+        activeValidation: null,
+        isStreaming: false,
+        phaseMessage: null,
+        error: null,
+        lastFailedAction: null,
+        feed: [
+          ...finalizePendingToolsEntries(state.feed),
+          {
+            id: nextId("sys"),
+            kind: "system_notice",
+            text: action.noticeText,
+          },
+        ],
+      };
 
     case "STREAM_ERROR": {
       const nextFeed = action.rollbackOptimisticTurn
         ? rollbackPendingTurn(state.feed)
-        : updateLatestToolsEntry(state.feed, (e) => ({
-            ...e,
-            isRunning: false,
-          }));
+        : finalizePendingToolsEntries(state.feed);
 
-      // Restore exact pre-request status (e.g. AWAIT_CLARIFY or DONE) when a follow-up/reply fails
+      const isTerminalValidationFailure = action.code === "VALIDATION_FAILED";
+
+      // Restore exact pre-request status cleanly (preserving AWAIT_APPROVAL on reject failure,
+      // and syncing FAILED when backend transitions a post-clarify proposal to FAILED)
       const recoveredStatus: AgentSessionStatus | null =
-        action.failedAction.kind === "reply"
-          ? state.previousStatusBeforeRequest ?? "AWAIT_CLARIFY"
-          : state.previousStatusBeforeRequest ??
-            (nextFeed.length > 0 && state.sessionId ? "FAILED" : null);
+        isTerminalValidationFailure
+          ? "FAILED"
+          : action.failedAction.kind === "reject"
+            ? state.previousStatusBeforeRequest ?? "AWAIT_APPROVAL"
+            : action.failedAction.kind === "reply"
+              ? state.previousStatusBeforeRequest ?? "AWAIT_CLARIFY"
+              : state.previousStatusBeforeRequest ??
+                (nextFeed.length > 0 && state.sessionId ? "FAILED" : null);
 
       return {
         ...state,
@@ -379,8 +514,17 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         phaseMessage: null,
         status: recoveredStatus,
         previousStatusBeforeRequest: null,
+        activeProposal: isTerminalValidationFailure
+          ? null
+          : state.activeProposal,
+        activePlan: isTerminalValidationFailure ? null : state.activePlan,
+        activeValidation: isTerminalValidationFailure
+          ? null
+          : state.activeValidation,
         error: { code: action.code, message: action.message },
-        lastFailedAction: action.failedAction,
+        lastFailedAction: isTerminalValidationFailure
+          ? null
+          : action.failedAction,
         feed: nextFeed,
       };
     }
@@ -492,7 +636,8 @@ export function useAgentSessionStream() {
 
             if (
               msg.event === "answer_ready" ||
-              msg.event === "clarify_needed"
+              msg.event === "clarify_needed" ||
+              msg.event === "plan_ready"
             ) {
               receivedTerminalSuccess = true;
               // Only clear Composer input AFTER a terminal success event arrives (Forgiveness!)
@@ -590,11 +735,54 @@ export function useAgentSessionStream() {
     });
   }, [sendReply]);
 
+  const rejectProposal = React.useCallback(async (): Promise<boolean> => {
+    if (!state.sessionId || state.isStreaming) return false;
+    dispatch({ type: "START_REJECT" });
+    try {
+      const res = await fetch(`/api/sessions/${state.sessionId}/reject`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        dispatch({
+          type: "STREAM_ERROR",
+          code: `HTTP_${res.status}`,
+          message: errJson.error ?? "Gagal menolak rencana konfigurasi.",
+          failedAction: { kind: "reject" },
+          rollbackOptimisticTurn: false,
+        });
+        return false;
+      }
+      const payload = (await res.json()) as {
+        session: SessionView;
+        noticeText: string;
+      };
+      dispatch({
+        type: "PROPOSAL_REJECTED",
+        session: payload.session,
+        noticeText: payload.noticeText,
+      });
+      return true;
+    } catch {
+      dispatch({
+        type: "STREAM_ERROR",
+        code: "NETWORK_ERROR",
+        message: "Koneksi ke server terputus saat menolak rencana.",
+        failedAction: { kind: "reject" },
+        rollbackOptimisticTurn: false,
+      });
+      return false;
+    }
+  }, [state.isStreaming, state.sessionId]);
+
   return {
     state,
     startSession,
     sendReply,
     cancelProposal,
+    rejectProposal,
     resetSession,
   };
 }

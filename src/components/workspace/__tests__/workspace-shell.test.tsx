@@ -514,4 +514,224 @@ describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
       expect.objectContaining({ method: "POST" })
     );
   });
+
+  it("renders Frame 3 Plan & Diff auto-open, enforces HIGH RISK checkbox before Approve, switches Composer to Revisi 0/10, and handles Tolak", async () => {
+    const encoder = new TextEncoder();
+    const planStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: session_created\ndata: ${JSON.stringify({
+              sessionId: "s-plan-1",
+              status: "CREATED",
+              title: "Setup kos 12 kamar",
+            })}\n\n`
+          )
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: plan_ready\ndata: ${JSON.stringify({
+              session: {
+                id: "s-plan-1",
+                title: "Setup kos 12 kamar",
+                routerTarget: "chr-local",
+                status: "AWAIT_APPROVAL",
+                brief: "Setup kos 12 kamar",
+                revisionCount: 0,
+              },
+              proposal: {
+                id: "p-1",
+                routerTarget: "chr-local",
+                status: "AWAIT_APPROVAL",
+                version: 1,
+                goal: "Setup kos 12 kamar",
+                clarifyRounds: 0,
+                revisionCount: 0,
+              },
+              plan: {
+                type: "plan",
+                summary: "Rencana siap ditinjau untuk CHR Lokal.",
+                assumptions: ["Gateway .1, DHCP .10-.250"],
+                unsupportedNotes: [],
+                steps: [],
+              },
+              validation: {
+                valid: true,
+                errors: [],
+                warnings: [],
+                highestRisk: "high",
+                requiresSecondConfirm: true,
+                highRiskStepCount: 1,
+                activeStepCount: 2,
+                skippedStepCount: 1,
+                stepPreviews: [
+                  {
+                    stepId: "s1",
+                    humanSummary: "Buat bridge br-penghuni pada ether3",
+                    actionKind: "add",
+                    risk: "normal",
+                    willSkip: false,
+                    routerOsMenu: "/interface/bridge",
+                    routerOsSubtext: "/interface/bridge · ether3 → br-penghuni",
+                    restCalls: [
+                      {
+                        method: "PUT",
+                        endpoint: "/rest/interface/bridge",
+                        payload: { name: "br-penghuni" },
+                      },
+                    ],
+                    rollbackNote: "Rollback: hapus bridge.",
+                  },
+                  {
+                    stepId: "s2",
+                    humanSummary: "Isolasi subnet tamu dari LAN penghuni",
+                    actionKind: "add",
+                    risk: "high",
+                    willSkip: false,
+                    routerOsMenu: "/ip/firewall/filter",
+                    routerOsSubtext:
+                      "/ip/firewall/filter · forward drop 192.168.20.0/24 → 192.168.10.0/24",
+                    restCalls: [
+                      {
+                        method: "PUT",
+                        endpoint: "/rest/ip/firewall/filter",
+                        payload: { chain: "forward", action: "drop" },
+                      },
+                    ],
+                    rollbackNote: "Rollback: hapus rule firewall.",
+                  },
+                  {
+                    stepId: "s3",
+                    humanSummary: "Konfigurasi WiFi tamu",
+                    actionKind: "skip",
+                    risk: "normal",
+                    willSkip: true,
+                    skipReason: "CHR tidak memiliki hardware radio WiFi.",
+                    routerOsMenu: "/interface/wifi",
+                    routerOsSubtext:
+                      "/interface/wifi · CHR tidak memiliki radio WiFi",
+                    restCalls: [],
+                    rollbackNote: "Dilewati otomatis pada CHR.",
+                  },
+                ],
+              },
+              routerFindings: ["WAN terdeteksi Double NAT."],
+              highRiskSummary:
+                "Dampak 1 langkah HIGH RISK: Isolasi subnet tamu dari LAN penghuni.",
+              isRevision: false,
+            })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(planStream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: "Server sedang sibuk.",
+          }),
+          {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            session: {
+              id: "s-plan-1",
+              title: "Setup kos 12 kamar",
+              routerTarget: "chr-local",
+              status: "REJECTED",
+              brief: "Setup kos 12 kamar",
+              revisionCount: 0,
+            },
+            noticeText:
+              "Rencana konfigurasi ditolak oleh teknisi. Tidak ada perubahan yang diterapkan ke router.",
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    const textarea = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    });
+    fireEvent.change(textarea, { target: { value: "Setup kos 12 kamar" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/i }));
+
+    // Right Artifact Pane auto-opens to Tab 1 Plan & Diff with native RouterOS paths
+    await waitFor(() => {
+      expect(screen.getAllByText(/Plan & Diff/i).length).toBeGreaterThan(0);
+    });
+    expect(screen.getAllByText(/\+2 baru/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/1 dilewati/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/1 high risk/i).length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText(/\/interface\/bridge · ether3 → br-penghuni/i).length
+    ).toBeGreaterThan(0);
+    // Zero internal intent names leaked
+    expect(screen.queryByText(/create_bridge/i)).not.toBeInTheDocument();
+
+    // Composer switched to Revision mode (Revisi 0/10 + Revisi secondary button)
+    expect(screen.getByText("Revisi 0/10")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Revisi$/i })).toBeInTheDocument();
+
+    // Approve & Apply is disabled until HIGH RISK checkbox is ticked
+    const approveBtn = screen.getByRole("button", {
+      name: /Approve & Apply/i,
+    });
+    expect(approveBtn).toBeDisabled();
+
+    const highRiskCheckbox = screen.getByRole("checkbox", {
+      name: /Saya memahami risiko 1 langkah HIGH RISK/i,
+    });
+    fireEvent.click(highRiskCheckbox);
+    expect(approveBtn).not.toBeDisabled();
+
+    // 1) If Tolak fails (HTTP 500), UI MUST stay in AWAIT_APPROVAL (InlineApprovalGate visible, NOT flipped to AWAIT_CLARIFY)
+    fireEvent.click(screen.getByRole("button", { name: /^Tolak$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Server sedang sibuk/i)).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: /Approve & Apply/i })
+    ).toBeInTheDocument();
+
+    // 2) Clicking Coba Lagi retries POST /api/sessions/s-plan-1/reject and clears stale Plan & Diff pane
+    fireEvent.click(screen.getByRole("button", { name: /Coba Lagi/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Rencana konfigurasi ditolak oleh teknisi/i)
+      ).toBeInTheDocument();
+    });
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      3,
+      "/api/sessions/s-plan-1/reject",
+      expect.objectContaining({ method: "POST" })
+    );
+    expect(
+      screen.queryByLabelText(/Panel artifact konfigurasi/i)
+    ).not.toBeInTheDocument();
+  });
 });

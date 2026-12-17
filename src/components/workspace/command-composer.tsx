@@ -33,6 +33,9 @@ export interface CommandComposerProps {
   onSubmit: (e?: React.FormEvent) => void;
   placeholder?: string;
   submitLabel?: string;
+  submitVariant?: "forgePrimary" | "forgeSecondary";
+  revisionCounterLabel?: string;
+  revisionLimitNote?: string;
   modelDisplayLabel: string;
   fallbackTriggered?: boolean;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -54,6 +57,9 @@ export function CommandComposer({
   onSubmit,
   placeholder = "Tulis kebutuhan jaringan atau tanyakan status router... Contoh: Buat 2 subnet untuk kos (penghuni & tamu limit 5M), isolasi tamu dari LAN.",
   submitLabel = "Kirim",
+  submitVariant = "forgePrimary",
+  revisionCounterLabel,
+  revisionLimitNote,
   modelDisplayLabel,
   fallbackTriggered = false,
   textareaRef,
@@ -215,6 +221,15 @@ export function CommandComposer({
               aria-hidden="true"
             />
           </button>
+
+          {revisionCounterLabel && (
+            <>
+              <span aria-hidden="true" className="h-[13px] w-px bg-hairline" />
+              <span className="font-mono text-xs font-medium text-muted-ink tabular-nums">
+                {revisionCounterLabel}
+              </span>
+            </>
+          )}
         </div>
 
         {/* Borderless Ghost Links: Script Bootstrap | Reset Sandbox */}
@@ -260,6 +275,16 @@ export function CommandComposer({
           <strong className="font-semibold">{selectedRouter.label}</strong>{" "}
           tidak terjangkau. Pastikan VM/VPS aktif lalu klik segarkan, atau pilih
           Sandbox Simulasi (Mock).
+        </div>
+      )}
+
+      {/* Revision Limit Notice (keeps input open for ask_about_plan / cancel) */}
+      {revisionLimitNote && (
+        <div
+          role="status"
+          className="border-b border-rail bg-subtle px-4 py-2 text-xs text-muted-ink"
+        >
+          {revisionLimitNote}
         </div>
       )}
 
@@ -326,10 +351,10 @@ export function CommandComposer({
             <span className="hidden text-xs text-faint-ink sm:inline">
               Enter untuk kirim
             </span>
-            {/* Primary 3D CTA: compact 36px toolbar size matching FigCraft Frame 2 */}
+            {/* Compact 36px CTA: Secondary during AWAIT_APPROVAL so Approve & Apply stays the sole Primary #FF1E01 CTA */}
             <Button
               type="submit"
-              variant="forgePrimary"
+              variant={submitVariant}
               disabled={!canSend}
               className="h-9 rounded-[9px] px-5 text-[13.5px]"
             >

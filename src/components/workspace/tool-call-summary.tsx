@@ -19,6 +19,7 @@ export interface ToolCallSummaryProps {
   tools: ActiveToolProgress[];
   isRunning: boolean;
   phaseMessage: string;
+  validationNote?: string;
 }
 
 function renderToolIcon(toolName: string) {
@@ -57,6 +58,7 @@ export function ToolCallSummary({
   tools,
   isRunning,
   phaseMessage,
+  validationNote,
 }: ToolCallSummaryProps) {
   const [open, setOpen] = React.useState(false);
 
@@ -72,7 +74,7 @@ export function ToolCallSummary({
     ? runningTool
       ? `${runningTool.label}...`
       : phaseMessage || "Memeriksa router..."
-    : `Memeriksa router · ${tools.length} tool${warningCount > 0 ? ` · ${warningCount} catatan` : ""}${totalMs > 0 ? ` · ${totalMs}ms` : ""}`;
+    : `${validationNote ? "Memeriksa router & validasi" : "Memeriksa router"} · ${tools.length} tool${validationNote ? ` · ${validationNote}` : ""}${warningCount > 0 ? ` · ${warningCount} catatan` : ""}${totalMs > 0 ? ` · ${totalMs}ms` : ""}`;
 
   return (
     <Collapsible.Root open={open} onOpenChange={setOpen} className="w-full">

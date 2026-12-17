@@ -151,18 +151,20 @@ export function computeFactsFingerprint(facts: RouterFacts): string {
           dhcpNetworks: facts.ipAndDhcp.dhcpNetworks.map((n) => ({
             address: n.address,
             gateway: n.gateway,
-            dnsServer: n.dnsServer,
+            dnsServer: n["dns-server"] ?? n.dnsServer,
           })),
           dhcpServers: facts.ipAndDhcp.dhcpServers.map((s) => ({
             name: s.name,
             interface: s.interface,
-            addressPool: s.addressPool,
+            addressPool: s["address-pool"] ?? s.addressPool,
             disabled: s.disabled,
             invalid: s.invalid,
           })),
           dns: {
             servers: facts.ipAndDhcp.dns.servers,
-            allowRemoteRequests: facts.ipAndDhcp.dns.allowRemoteRequests,
+            allowRemoteRequests:
+              facts.ipAndDhcp.dns["allow-remote-requests"] ??
+              facts.ipAndDhcp.dns.allowRemoteRequests,
           },
         }
       : null,
@@ -171,22 +173,22 @@ export function computeFactsFingerprint(facts: RouterFacts): string {
           firewallFilter: facts.securityAndQos.firewallFilter.map((f) => ({
             chain: f.chain,
             action: f.action,
-            srcAddress: f.srcAddress,
-            dstAddress: f.dstAddress,
+            srcAddress: f["src-address"] ?? f.srcAddress,
+            dstAddress: f["dst-address"] ?? f.dstAddress,
             protocol: f.protocol,
-            dstPort: f.dstPort,
+            dstPort: f["dst-port"] ?? f.dstPort,
             disabled: f.disabled,
           })),
           firewallNat: facts.securityAndQos.firewallNat.map((n) => ({
             chain: n.chain,
             action: n.action,
-            outInterface: n.outInterface,
+            outInterface: n["out-interface"] ?? n.outInterface,
             disabled: n.disabled,
           })),
           simpleQueues: facts.securityAndQos.simpleQueues.map((q) => ({
             name: q.name,
             target: q.target,
-            maxLimit: q.maxLimit,
+            maxLimit: q["max-limit"] ?? q.maxLimit,
             disabled: q.disabled,
           })),
         }

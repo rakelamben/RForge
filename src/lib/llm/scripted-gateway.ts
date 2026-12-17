@@ -1,6 +1,12 @@
-import type { AgentOutput, TurnClassification } from "@/lib/agent/schemas";
+import type {
+  AgentOutput,
+  PlanOutput,
+  TurnClassification,
+} from "@/lib/agent/schemas";
 import { withModelFallback, type ModelConfig } from "./fallback";
 import type {
+  CanonicalRevisionInput,
+  CanonicalRevisionResult,
   DecideInput,
   DecideResult,
   InspectInput,
@@ -18,6 +24,9 @@ export interface ScriptedLlmOptions {
     TurnClassification | ((input: TurnClassifyInput) => TurnClassification)
   >;
   decideQueue?: Array<AgentOutput | ((input: DecideInput) => AgentOutput)>;
+  reviseQueue?: Array<
+    PlanOutput | ((input: CanonicalRevisionInput) => PlanOutput)
+  >;
   failPrimaryOnceWith?: Error;
   models?: ModelConfig;
 }
@@ -33,10 +42,14 @@ export class ScriptedLlmGateway implements LlmGateway {
   private readonly decideQueue: Array<
     AgentOutput | ((input: DecideInput) => AgentOutput)
   >;
+  private readonly reviseQueue: Array<
+    PlanOutput | ((input: CanonicalRevisionInput) => PlanOutput)
+  >;
   private failPrimaryOnceWith?: Error;
   private readonly models: ModelConfig;
   public readonly recordedClassifyInputs: TurnClassifyInput[] = [];
   public readonly recordedDecideInputs: DecideInput[] = [];
+  public readonly recordedReviseInputs: CanonicalRevisionInput[] = [];
 
   constructor(options: ScriptedLlmOptions = {}) {
     this.inspectCalls = options.inspectCalls ?? [
@@ -46,6 +59,7 @@ export class ScriptedLlmGateway implements LlmGateway {
     ];
     this.classifyQueue = [...(options.classifyQueue ?? [])];
     this.decideQueue = [...(options.decideQueue ?? [])];
+    this.reviseQueue = [...(options.reviseQueue ?? [])];
     this.failPrimaryOnceWith = options.failPrimaryOnceWith;
     this.models = options.models ?? {
       primary: "gemini-3.8-flash",
@@ -130,6 +144,34 @@ export class ScriptedLlmGateway implements LlmGateway {
         const next = this.decideQueue.shift();
         if (!next) {
           throw new Error("ScriptedLlmGateway kehabisan respons di decideQueue.");
+        }
+        return typeof next === "function" ? next(input) : next;
+      },
+      this.models
+    );
+
+    return {
+      output: result,
+      modelUsed,
+      fallbackTriggered,
+    };
+  }
+
+  async revisePlanCanonical(
+    input: CanonicalRevisionInput
+  ): Promise<CanonicalRevisionResult> {
+    this.recordedReviseInputs.push(input);
+
+    const { result, modelUsed, fallbackTriggered } = await withModelFallback(
+      async (model) => {
+        if (model === this.models.primary && this.failPrimaryOnceWith) {
+          const err = this.failPrimaryOnceWith;
+          this.failPrimaryOnceWith = undefined;
+          throw err;
+        }
+        const next = this.reviseQueue.shift();
+        if (!next) {
+          throw new Error("ScriptedLlmGateway kehabisan respons di reviseQueue.");
         }
         return typeof next === "function" ? next(input) : next;
       },

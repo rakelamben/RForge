@@ -24,15 +24,88 @@ import {
   matchDeterministicTurnRoute,
   type TurnIntent,
 } from "./turn-router";
-import type {
-  AgentOutput,
-  AnswerOutput,
-  ChangeProposalView,
-  ClarifyQaEntry,
-  RouterFacts,
-  SessionView,
-  ToolCallLog,
+import { validatePlanDeterministically } from "./validator";
+import {
+  MAX_CANONICAL_REVISIONS,
+  type AgentOutput,
+  type AnswerOutput,
+  type ChangeProposalView,
+  type ClarifyQaEntry,
+  type PlanOutput,
+  type RouterFacts,
+  type SessionView,
+  type ToolCallLog,
+  type ValidationResult,
 } from "./schemas";
+
+export { MAX_CANONICAL_REVISIONS };
+export const MAX_SELF_CORRECTION_ATTEMPTS = 2;
+
+export interface ResolvedTurnRoute {
+  intent: TurnIntent;
+  layer: "deterministic" | "llm" | "direct";
+  directReply?: string;
+  modelUsed?: string;
+  fallbackTriggered: boolean;
+}
+
+export async function resolveTurnRoute(params: {
+  message: string;
+  action?: "cancel_proposal";
+  routerLabel: string;
+  activeProposal: StoredProposalRecord | null;
+  sessionFacts: RouterFacts | null;
+  llmGateway: LlmGateway;
+}): Promise<ResolvedTurnRoute> {
+  const activeStatus = params.activeProposal?.status ?? null;
+  const deterministic = matchDeterministicTurnRoute(
+    params.message,
+    {
+      activeProposalStatus: activeStatus,
+      routerLabel: params.routerLabel,
+    },
+    params.action
+  );
+
+  if (deterministic) {
+    return {
+      intent: deterministic.intent,
+      layer: "deterministic",
+      directReply: deterministic.directReply,
+      fallbackTriggered: false,
+    };
+  }
+
+  if (
+    activeStatus === "CLARIFYING" ||
+    activeStatus === "AWAIT_APPROVAL" ||
+    !hasStrongNetworkActionHint(params.message)
+  ) {
+    const classified = await params.llmGateway.classifyTurn({
+      message: params.message,
+      routerLabel: params.routerLabel,
+      activeProposalStatus: activeStatus,
+      activeProposalGoal: params.activeProposal?.goal,
+      pendingClarify: params.activeProposal?.clarifyQa?.pending,
+      currentPlan: params.activeProposal?.plan,
+      routerFacts: params.activeProposal?.routerFacts ?? params.sessionFacts,
+    });
+
+    return {
+      intent: classified.decision.intent,
+      layer: "llm",
+      directReply: classified.decision.directReply,
+      modelUsed: classified.modelUsed,
+      fallbackTriggered: classified.fallbackTriggered,
+    };
+  }
+
+  return {
+    intent: "read_only_diagnose",
+    layer: "direct",
+    fallbackTriggered: false,
+  };
+}
 
 export function deriveSessionTitle(brief: string): string {
   const clean = brief.replace(/\s+/g, " ").trim();
@@ -40,7 +113,7 @@ export function deriveSessionTitle(brief: string): string {
   return `${clean.slice(0, 49).trimEnd()}...`;
 }
 
-function toProposalView(
+export function toProposalView(
   proposal: StoredProposalRecord | null | undefined
 ): ChangeProposalView | null {
   if (!proposal) return null;
@@ -54,10 +127,12 @@ function toProposalView(
     revisionCount: proposal.revisionCount,
     factsFingerprint: proposal.factsFingerprint,
     expiresAt: proposal.expiresAt ? proposal.expiresAt.toISOString() : null,
+    plan: proposal.plan,
+    validation: proposal.validation,
   };
 }
 
-function toSessionView(
+export function toSessionView(
   record: StoredSessionRecord,
   meta?: {
     modelUsed?: string;
@@ -82,7 +157,56 @@ function toSessionView(
       activeProposal?.clarifyQa?.pending ?? record.clarifyQa?.pending,
     clarifyQa:
       activeProposal?.clarifyQa?.history ?? record.clarifyQa?.history,
+    plan: activeProposal?.plan ?? record.plan,
+    validation: activeProposal?.validation ?? record.validation,
   };
+}
+
+function summarizeRouterFindings(
+  profile: RouterProfile,
+  facts: RouterFacts,
+  validation: ValidationResult
+): string[] {
+  const findings: string[] = [];
+
+  if (facts.ipAndDhcp?.wanType === "PRIVATE_NAT") {
+    const wanAddr = facts.ipAndDhcp.addresses.find(
+      (a) => a.interface === profile.wanInterface
+    );
+    findings.push(
+      `WAN ${wanAddr ? wanAddr.address : profile.wanInterface} terdeteksi Double NAT (subnet rencana sudah dipastikan bebas bentrok).`
+    );
+  } else if (facts.ipAndDhcp?.wanType === "CGNAT") {
+    findings.push(
+      `WAN ${profile.wanInterface} berada di belakang CGNAT (akses remote langsung membutuhkan tunnel/IP publik).`
+    );
+  }
+
+  if (validation.skippedStepCount > 0) {
+    const skippedReasons = validation.stepPreviews
+      .filter((s) => s.willSkip && s.skipReason)
+      .map((s) => s.skipReason as string);
+    for (const reason of skippedReasons) {
+      findings.push(reason);
+    }
+  } else if (!profile.hasWifi) {
+    findings.push(
+      "Perangkat CHR tidak memiliki radio WiFi; konfigurasi fokus pada segmen bridge/Ethernet."
+    );
+  }
+
+  return findings;
+}
+
+function summarizeHighRiskImpact(validation: ValidationResult): string | undefined {
+  const highRiskSteps = validation.stepPreviews.filter(
+    (s) => !s.willSkip && s.risk === "high"
+  );
+  if (highRiskSteps.length === 0) return undefined;
+  const details = highRiskSteps
+    .map((s) => s.humanSummary.replace(/\.$/, ""))
+    .join("; ");
+  return `Dampak ${highRiskSteps.length} langkah HIGH RISK: ${details}.`;
 }
 
 function toFriendlyOrchestratorError(err: unknown): {
@@ -273,6 +397,241 @@ async function runInspectPhase(params: {
   }
 }
 
+async function validatePlanWithSelfCorrection(params: {
+  sessionId: string;
+  initialPlan: PlanOutput;
+  initialModelUsed: string;
+  initialFallbackTriggered: boolean;
+  profile: RouterProfile;
+  facts: RouterFacts;
+  store: SessionStore;
+  emit: SseEmitter;
+  repairPlan: (
+    errors: string[],
+    latestPlan: PlanOutput
+  ) => Promise<{
+    plan: PlanOutput;
+    modelUsed: string;
+    fallbackTriggered: boolean;
+  }>;
+}): Promise<{
+  plan: PlanOutput;
+  validation: ValidationResult;
+  modelUsed: string;
+  fallbackTriggered: boolean;
+  attemptsUsed: number;
+}> {
+  let currentPlan = params.initialPlan;
+  let modelUsed = params.initialModelUsed;
+  let fallbackTriggered = params.initialFallbackTriggered;
+
+  await params.store.updateSession(params.sessionId, { status: "VALIDATING" });
+  params.emit("phase_changed", {
+    phase: "VALIDATING",
+    message: "Memvalidasi keselamatan rencana...",
+  });
+
+  let validation = validatePlanDeterministically({
+    rawPlan: currentPlan,
+    profile: params.profile,
+    facts: params.facts,
+  });
+
+  let attemptsUsed = 0;
+
+  while (!validation.valid && attemptsUsed < MAX_SELF_CORRECTION_ATTEMPTS) {
+    attemptsUsed++;
+    await params.store.appendAuditLog({
+      sessionId: params.sessionId,
+      phase: "VALIDATE",
+      toolName: "validator_self_correction",
+      modelUsed,
+      fallbackTriggered,
+      summary: `Validator mendeteksi ${validation.errors.length} konflik (perbaikan otomatis ${attemptsUsed}/${MAX_SELF_CORRECTION_ATTEMPTS}).`,
+      payload: { attempt: attemptsUsed, errors: validation.errors },
+      status: "warning",
+    });
+
+    params.emit("self_correction", {
+      attempt: attemptsUsed,
+      maxAttempts: MAX_SELF_CORRECTION_ATTEMPTS,
+      errors: validation.errors,
+    });
+    params.emit("phase_changed", {
+      phase: "VALIDATING",
+      message: `Memperbaiki konflik rencana otomatis (${attemptsUsed}/${MAX_SELF_CORRECTION_ATTEMPTS})...`,
+    });
+
+    try {
+      const repaired = await params.repairPlan(validation.errors, currentPlan);
+      currentPlan = repaired.plan;
+      modelUsed = repaired.modelUsed;
+      fallbackTriggered = fallbackTriggered || repaired.fallbackTriggered;
+
+      validation = validatePlanDeterministically({
+        rawPlan: currentPlan,
+        profile: params.profile,
+        facts: params.facts,
+      });
+    } catch (repairErr) {
+      const errMsg =
+        repairErr instanceof Error
+          ? repairErr.message
+          : "Output perbaikan rencana tidak sesuai skema.";
+      validation = {
+        ...validation,
+        valid: false,
+        errors: [errMsg],
+      };
+    }
+  }
+
+  await params.store.appendAuditLog({
+    sessionId: params.sessionId,
+    phase: "VALIDATE",
+    toolName: "deterministic_validator",
+    modelUsed,
+    fallbackTriggered,
+    summary: validation.valid
+      ? `Validasi lulus (${validation.activeStepCount} langkah aktif, ${validation.skippedStepCount} dilewati, risiko: ${validation.highestRisk}).`
+      : `Validasi gagal setelah ${attemptsUsed}x self-correction (${validation.errors.length} error).`,
+    payload: {
+      valid: validation.valid,
+      highestRisk: validation.highestRisk,
+      requiresSecondConfirm: validation.requiresSecondConfirm,
+      errors: validation.errors,
+    },
+    status: validation.valid ? "ok" : "error",
+  });
+
+  return {
+    plan: currentPlan,
+    validation,
+    modelUsed,
+    fallbackTriggered,
+    attemptsUsed,
+  };
+}
+
+async function persistValidatedApprovalPlan(params: {
+  session: StoredSessionRecord;
+  profile: RouterProfile;
+  goal: string;
+  facts: RouterFacts;
+  factsFingerprint: string;
+  plan: PlanOutput;
+  validation: ValidationResult;
+  modelUsed: string;
+  fallbackTriggered: boolean;
+  store: SessionStore;
+  emit: SseEmitter;
+  existingProposal?: StoredProposalRecord | null;
+  existingClarifyHistory?: ClarifyQaEntry[];
+  isRevision: boolean;
+}): Promise<StoredSessionRecord> {
+  const {
+    session,
+    profile,
+    goal,
+    facts,
+    factsFingerprint,
+    plan,
+    validation,
+    modelUsed,
+    fallbackTriggered,
+    store,
+    emit,
+    existingProposal = null,
+    existingClarifyHistory = [],
+    isRevision,
+  } = params;
+
+  const expiresAt = new Date(Date.now() + PROPOSAL_APPROVAL_TTL_MS);
+
+  const proposal = existingProposal
+    ? await store.updateProposal(existingProposal.id, {
+        status: "AWAIT_APPROVAL",
+        version: isRevision
+          ? existingProposal.version + 1
+          : existingProposal.version,
+        revisionCount: isRevision
+          ? existingProposal.revisionCount + 1
+          : existingProposal.revisionCount,
+        plan,
+        validation,
+        routerFacts: facts,
+        factsFingerprint,
+        expiresAt,
+        clarifyQa:
+          existingClarifyHistory.length > 0
+            ? { history: existingClarifyHistory }
+            : existingProposal.clarifyQa,
+      })
+    : await store.createProposal({
+        sessionId: session.id,
+        routerTarget: profile.id,
+        status: "AWAIT_APPROVAL",
+        goal,
+        plan,
+        validation,
+        routerFacts: facts,
+        factsFingerprint,
+        expiresAt,
+        clarifyQa:
+          existingClarifyHistory.length > 0
+            ? { history: existingClarifyHistory }
+            : null,
+      });
+
+  const routerFindings = summarizeRouterFindings(profile, facts, validation);
+  const highRiskSummary = summarizeHighRiskImpact(validation);
+  const proposalView = toProposalView(proposal)!;
+
+  await store.appendMessage({
+    sessionId: session.id,
+    proposalId: proposal.id,
+    role: "assistant",
+    kind: "plan_summary",
+    payload: {
+      proposal: proposalView,
+      plan,
+      validation,
+      routerFindings,
+      highRiskSummary,
+      isRevision,
+    },
+  });
+
+  const updated = await store.updateSession(session.id, {
+    status: "AWAIT_APPROVAL",
+    activeProposalId: proposal.id,
+    routerFacts: facts,
+    plan,
+    validation,
+    revisionCount: proposal.revisionCount,
+    clarifyQa:
+      existingClarifyHistory.length > 0
+        ? { history: existingClarifyHistory }
+        : proposal.clarifyQa ?? session.clarifyQa,
+  });
+
+  emit("plan_ready", {
+    session: toSessionView(updated, {
+      modelUsed,
+      fallbackTriggered,
+      activeProposal: proposal,
+    }),
+    proposal: proposalView,
+    plan,
+    validation,
+    routerFindings,
+    highRiskSummary,
+    isRevision,
+  });
+
+  return updated;
+}
+
 async function finalizeDecisionOutput(params: {
   session: StoredSessionRecord;
   profile: RouterProfile;
@@ -282,6 +641,7 @@ async function finalizeDecisionOutput(params: {
   output: AgentOutput;
   decideModelUsed: string;
   decideFallbackTriggered: boolean;
+  llmGateway: LlmGateway;
   store: SessionStore;
   emit: SseEmitter;
   existingProposal?: StoredProposalRecord | null;
@@ -296,6 +656,7 @@ async function finalizeDecisionOutput(params: {
     output,
     decideModelUsed,
     decideFallbackTriggered,
+    llmGateway,
     store,
     emit,
     existingProposal = null,
@@ -313,7 +674,7 @@ async function finalizeDecisionOutput(params: {
         ? "Agen menghasilkan jawaban baca-saja."
         : output.type === "clarify"
           ? `Agen meminta klarifikasi (${output.questions.length} pertanyaan).`
-          : `Agen menyusun draf rencana (${output.steps.length} langkah — menunggu Validator).`,
+          : `Agen menyusun rencana (${output.steps.length} langkah) menuju Validator.`,
     payload: { type: output.type },
     status: "ok",
   });
@@ -399,70 +760,86 @@ async function finalizeDecisionOutput(params: {
     return updated;
   }
 
-  // Per docs/04-agent-safety-and-eval.md §2: NEVER enter AWAIT_APPROVAL without
-  // the 9-rule deterministic Validator (wired in Ticket 04). Present safe read-only draft summary.
-  const draftProposal = existingProposal
-    ? await store.updateProposal(existingProposal.id, {
-        status: "DONE",
-        plan: output,
-        routerFacts: facts,
-        factsFingerprint,
-        expiresAt: new Date(Date.now() + PROPOSAL_APPROVAL_TTL_MS),
-      })
-    : await store.createProposal({
+  // Deterministic 9-rule Validator + bounded <=2x self-correction loop
+  const validated = await validatePlanWithSelfCorrection({
+    sessionId: session.id,
+    initialPlan: output,
+    initialModelUsed: decideModelUsed,
+    initialFallbackTriggered: decideFallbackTriggered,
+    profile,
+    facts,
+    store,
+    emit,
+    repairPlan: async (errors) => {
+      const repaired = await llmGateway.decideOrPlan({
+        brief: goal,
+        routerLabel: profile.label,
+        facts,
+        clarifyQa:
+          existingClarifyHistory.length > 0
+            ? existingClarifyHistory
+            : undefined,
+        validationErrors: errors,
+      });
+      if (repaired.output.type !== "plan") {
+        throw new Error(
+          `Perbaikan rencana wajib mengembalikan type="plan", bukan "${repaired.output.type}".`
+        );
+      }
+      return {
+        plan: repaired.output,
+        modelUsed: repaired.modelUsed,
+        fallbackTriggered: repaired.fallbackTriggered,
+      };
+    },
+  });
+
+  if (!validated.validation.valid) {
+    if (existingProposal) {
+      await store.updateProposal(existingProposal.id, {
+        status: "FAILED",
+        validation: validated.validation,
+      });
+    } else {
+      await store.createProposal({
         sessionId: session.id,
         routerTarget: profile.id,
-        status: "DONE",
+        status: "FAILED",
         goal,
-        plan: output,
+        plan: validated.plan,
+        validation: validated.validation,
         routerFacts: facts,
         factsFingerprint,
-        expiresAt: new Date(Date.now() + PROPOSAL_APPROVAL_TTL_MS),
       });
+    }
+    const updated = await store.updateSession(session.id, {
+      status: "FAILED",
+      activeProposalId: null,
+      validation: validated.validation,
+    });
+    emit("error", {
+      code: "VALIDATION_FAILED",
+      message: `Rencana gagal melewati pemeriksaan keselamatan setelah ${MAX_SELF_CORRECTION_ATTEMPTS}x perbaikan otomatis: ${validated.validation.errors[0] ?? "Konflik konfigurasi terdeteksi."}`,
+    });
+    return updated;
+  }
 
-  const draftAnswer: AnswerOutput = {
-    type: "answer",
-    summary: output.summary,
-    findings: output.steps.map((step, idx) => ({
-      severity: "info" as const,
-      title: `Draf Langkah ${idx + 1}`,
-      detail: step.humanSummary,
-    })),
-    recommendations: [
-      ...output.assumptions.map((a) => `Asumsi: ${a}`),
-      ...output.unsupportedNotes.map((n) => `Di luar cakupan v1: ${n}`),
-      "Tidak ada perubahan yang dikirim ke router pada tahap inspeksi baca-saja.",
-    ],
-  };
-
-  await store.appendMessage({
-    sessionId: session.id,
-    proposalId: draftProposal.id,
-    role: "assistant",
-    kind: "answer",
-    payload: { answer: draftAnswer },
+  return await persistValidatedApprovalPlan({
+    session,
+    profile,
+    goal,
+    facts,
+    factsFingerprint,
+    plan: validated.plan,
+    validation: validated.validation,
+    modelUsed: validated.modelUsed,
+    fallbackTriggered: validated.fallbackTriggered,
+    store,
+    emit,
+    existingProposal,
+    existingClarifyHistory,
+    isRevision: false,
   });
-
-  const updated = await store.updateSession(session.id, {
-    status: "DONE",
-    activeProposalId: null,
-    agentAnswer: serializeAnswer(draftAnswer),
-    routerFacts: facts,
-    plan: output,
-    clarifyQa:
-      existingClarifyHistory.length > 0
-        ? { history: existingClarifyHistory }
-        : null,
-  });
-  emit("answer_ready", {
-    session: toSessionView(updated, {
-      modelUsed: decideModelUsed,
-      fallbackTriggered: decideFallbackTriggered,
-      activeProposal: null,
-    }),
-    answer: draftAnswer,
-  });
-  return updated;
 }
 
 export async function runInspectAndDecide(params: {
@@ -617,6 +994,7 @@ export async function runInspectAndDecide(params: {
       output: decideResult.output,
       decideModelUsed: decideResult.modelUsed,
       decideFallbackTriggered: decideResult.fallbackTriggered,
+      llmGateway,
       store,
       emit,
     });
@@ -646,6 +1024,7 @@ export async function runSessionTurn(params: {
   message: string;
   action?: "cancel_proposal";
   clientMessageId?: string;
+  preResolvedRoute?: ResolvedTurnRoute;
   routerClient?: RouterClient;
   llmGateway: LlmGateway;
   store: SessionStore;
@@ -657,6 +1036,7 @@ export async function runSessionTurn(params: {
     message,
     action,
     clientMessageId,
+    preResolvedRoute,
     routerClient,
     llmGateway,
     store,
@@ -709,25 +1089,23 @@ export async function runSessionTurn(params: {
     }
 
     const activeStatus = activeProposal?.status ?? null;
-
-    // Layer 1: Deterministic Turn Router (0 LLM calls, 0 RouterOS calls)
-    const deterministic = matchDeterministicTurnRoute(
-      message,
-      {
-        activeProposalStatus: activeStatus,
+    const resolvedRoute =
+      preResolvedRoute ??
+      (await resolveTurnRoute({
+        message,
+        action,
         routerLabel: profile.label,
-      },
-      action
-    );
+        activeProposal,
+        sessionFacts: session.routerFacts,
+        llmGateway,
+      }));
 
-    let routedIntent: TurnIntent;
-    let directReply: string | undefined;
-    let routeModelUsed: string | undefined;
-    let routeFallbackTriggered = false;
+    const routedIntent: TurnIntent = resolvedRoute.intent;
+    const directReply = resolvedRoute.directReply;
+    const routeModelUsed = resolvedRoute.modelUsed;
+    const routeFallbackTriggered = resolvedRoute.fallbackTriggered;
 
-    if (deterministic) {
-      routedIntent = deterministic.intent;
-      directReply = deterministic.directReply;
+    if (resolvedRoute.layer === "deterministic") {
       await store.appendAuditLog({
         sessionId: session.id,
         phase: "ROUTE",
@@ -736,39 +1114,17 @@ export async function runSessionTurn(params: {
         payload: { intent: routedIntent, activeProposalStatus: activeStatus },
         status: "ok",
       });
-    } else if (
-      activeStatus === "CLARIFYING" ||
-      activeStatus === "AWAIT_APPROVAL" ||
-      !hasStrongNetworkActionHint(message)
-    ) {
-      // Layer 2: Lightweight LLM classifier when paused on a proposal or non-technical message
-      const classified = await llmGateway.classifyTurn({
-        message,
-        routerLabel: profile.label,
-        activeProposalStatus: activeStatus,
-        activeProposalGoal: activeProposal?.goal,
-        pendingClarify: activeProposal?.clarifyQa?.pending,
-        currentPlan: activeProposal?.plan,
-        routerFacts: activeProposal?.routerFacts ?? session.routerFacts,
-      });
-
-      routedIntent = classified.decision.intent;
-      directReply = classified.decision.directReply;
-      routeModelUsed = classified.modelUsed;
-      routeFallbackTriggered = classified.fallbackTriggered;
-
+    } else if (resolvedRoute.layer === "llm") {
       await store.appendAuditLog({
         sessionId: session.id,
         phase: "ROUTE",
         toolName: "turn_router_llm",
-        modelUsed: classified.modelUsed,
-        fallbackTriggered: classified.fallbackTriggered,
+        modelUsed: routeModelUsed,
+        fallbackTriggered: routeFallbackTriggered,
         summary: `Turn Router: ${routedIntent}.`,
         payload: { intent: routedIntent, activeProposalStatus: activeStatus },
         status: "ok",
       });
-    } else {
-      routedIntent = "read_only_diagnose";
     }
 
     // === Branch 1: General chat / greeting / concept question (0 RouterOS calls; preserves active proposal!) ===
@@ -896,6 +1252,7 @@ export async function runSessionTurn(params: {
         output: decideResult.output,
         decideModelUsed: decideResult.modelUsed,
         decideFallbackTriggered: decideResult.fallbackTriggered,
+        llmGateway,
         store,
         emit,
         existingProposal: activeProposal,
@@ -903,21 +1260,102 @@ export async function runSessionTurn(params: {
       });
     }
 
-    // === Branch 5: Plan revision while AWAIT_APPROVAL (placeholder until Ticket 04 wires Validator + Canonical Revision) ===
+    // === Branch 5: Canonical State Revision while AWAIT_APPROVAL ===
     if (
       routedIntent === "plan_revision" &&
-      activeProposal?.status === "AWAIT_APPROVAL"
+      activeProposal?.status === "AWAIT_APPROVAL" &&
+      activeProposal.plan
     ) {
-      return await emitDirectAnswer({
-        session,
-        activeProposal,
-        summary:
-          "Permintaan revisi rencana diterima. Alur Revisi Kanonis + Validator deterministik akan aktif penuh pada tahap berikutnya.",
-        modelUsed: routeModelUsed,
-        fallbackTriggered: routeFallbackTriggered,
+      if (activeProposal.revisionCount >= MAX_CANONICAL_REVISIONS) {
+        emit("error", {
+          code: "REVISION_LIMIT_REACHED",
+          message: `Batas maksimal ${MAX_CANONICAL_REVISIONS} revisi per rencana telah tercapai. Silakan Approve, Tolak, atau mulai sesi baru.`,
+        });
+        return session;
+      }
+
+      currentPhase = "REVISE";
+      await store.updateSession(session.id, { status: "PLANNING" });
+      emit("phase_changed", {
+        phase: "PLANNING",
+        message: "Merevisi rencana secara kanonis...",
+      });
+
+      const facts: RouterFacts =
+        activeProposal.routerFacts ?? session.routerFacts ?? {};
+      const fingerprint =
+        activeProposal.factsFingerprint ?? computeFactsFingerprint(facts);
+
+      const revised = await llmGateway.revisePlanCanonical({
+        routerLabel: profile.label,
+        facts,
+        currentPlan: activeProposal.plan,
+        instruction: message,
+      });
+
+      await store.appendAuditLog({
+        sessionId: session.id,
+        phase: "REVISE",
+        toolName: "llm_revise_canonical",
+        modelUsed: revised.modelUsed,
+        fallbackTriggered: revised.fallbackTriggered,
+        summary: `Revisi kanonis #${activeProposal.revisionCount + 1} (${revised.output.steps.length} langkah).`,
+        payload: { instruction: message },
+        status: "ok",
+      });
+
+      currentPhase = "VALIDATE";
+      const validated = await validatePlanWithSelfCorrection({
+        sessionId: session.id,
+        initialPlan: revised.output,
+        initialModelUsed: revised.modelUsed,
+        initialFallbackTriggered: revised.fallbackTriggered,
+        profile,
+        facts,
         store,
         emit,
-        targetStatus: "AWAIT_APPROVAL",
+        repairPlan: async (errors, latestPlan) => {
+          const repaired = await llmGateway.revisePlanCanonical({
+            routerLabel: profile.label,
+            facts,
+            currentPlan: latestPlan,
+            instruction: message,
+            validationErrors: errors,
+          });
+          return {
+            plan: repaired.output,
+            modelUsed: repaired.modelUsed,
+            fallbackTriggered: repaired.fallbackTriggered,
+          };
+        },
+      });
+
+      if (!validated.validation.valid) {
+        // Forgiveness: preserve the previous valid plan in AWAIT_APPROVAL!
+        const restored = await store.updateSession(session.id, {
+          status: "AWAIT_APPROVAL",
+        });
+        emit("error", {
+          code: "REVISION_VALIDATION_FAILED",
+          message: `Revisi ditolak oleh pemeriksaan keselamatan: ${validated.validation.errors[0] ?? "Konflik terdeteksi."} Rencana sebelumnya tetap dipertahankan.`,
+        });
+        return restored;
+      }
+
+      return await persistValidatedApprovalPlan({
+        session,
+        profile,
+        goal: activeProposal.goal,
+        facts,
+        factsFingerprint: fingerprint,
+        plan: validated.plan,
+        validation: validated.validation,
+        modelUsed: validated.modelUsed,
+        fallbackTriggered: validated.fallbackTriggered,
+        store,
+        emit,
+        existingProposal: activeProposal,
+        isRevision: true,
       });
     }
 
@@ -989,6 +1427,7 @@ export async function runSessionTurn(params: {
       output: decideResult.output,
       decideModelUsed: decideResult.modelUsed,
       decideFallbackTriggered: decideResult.fallbackTriggered,
+      llmGateway,
       store,
       emit,
     });
@@ -1012,6 +1451,71 @@ export async function runSessionTurn(params: {
       await store.releaseRunLease(session.id, lease.runId);
     }
   }
+}
+
+export async function runRejectProposal(params: {
+  session: StoredSessionRecord;
+  store: SessionStore;
+}): Promise<
+  | {
+      ok: true;
+      session: SessionView;
+      proposal: ChangeProposalView;
+      noticeText: string;
+    }
+  | { ok: false; statusCode: number; error: string }
+> {
+  const activeProposal = await params.store.getActiveProposalForSession(
+    params.session.id
+  );
+
+  if (!activeProposal || activeProposal.status !== "AWAIT_APPROVAL") {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: "Tidak ada rencana yang sedang menunggu persetujuan pada sesi ini.",
+    };
+  }
+
+  const rejectedProposal = await params.store.updateProposal(
+    activeProposal.id,
+    { status: "REJECTED" }
+  );
+
+  const noticeText =
+    "Rencana konfigurasi ditolak oleh teknisi. Tidak ada perubahan yang diterapkan ke router.";
+
+  await params.store.appendMessage({
+    sessionId: params.session.id,
+    proposalId: rejectedProposal.id,
+    role: "system",
+    kind: "system_notice",
+    payload: { text: noticeText },
+  });
+
+  await params.store.appendAuditLog({
+    sessionId: params.session.id,
+    phase: "APPROVE",
+    toolName: "reject_proposal",
+    summary: noticeText,
+    payload: {
+      proposalId: rejectedProposal.id,
+      version: rejectedProposal.version,
+    },
+    status: "ok",
+  });
+
+  const updatedSession = await params.store.updateSession(params.session.id, {
+    status: "REJECTED",
+    activeProposalId: null,
+  });
+
+  return {
+    ok: true,
+    session: toSessionView(updatedSession, { activeProposal: null }),
+    proposal: toProposalView(rejectedProposal)!,
+    noticeText,
+  };
 }
 
 /**

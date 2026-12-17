@@ -18,14 +18,18 @@ import {
   type ModelConfig,
 } from "./fallback";
 import {
+  buildCanonicalRevisionUserPrompt,
   buildDecideUserPrompt,
   buildTurnClassifyUserPrompt,
   DECIDE_SYSTEM_PROMPT,
   INSPECT_SYSTEM_PROMPT,
+  REVISE_PLAN_SYSTEM_PROMPT,
   TURN_CLASSIFY_SYSTEM_PROMPT,
 } from "./prompts";
 import {
   READ_TOOL_NAMES,
+  type CanonicalRevisionInput,
+  type CanonicalRevisionResult,
   type DecideInput,
   type DecideResult,
   type InspectInput,
@@ -423,6 +427,49 @@ export class GeminiLlmGateway implements LlmGateway {
     }
 
     const output = parseRawAgentOutput(rawText);
+    return {
+      output,
+      modelUsed,
+      fallbackTriggered,
+    };
+  }
+
+  async revisePlanCanonical(
+    input: CanonicalRevisionInput
+  ): Promise<CanonicalRevisionResult> {
+    const userPrompt = buildCanonicalRevisionUserPrompt(input);
+
+    const {
+      result: response,
+      modelUsed,
+      fallbackTriggered,
+    } = await withModelFallback(
+      (model) =>
+        this.modelsApi.generateContent({
+          model,
+          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+          config: {
+            systemInstruction: REVISE_PLAN_SYSTEM_PROMPT,
+            temperature: 0.1,
+            responseMimeType: "application/json",
+            responseJsonSchema: DECIDE_RESPONSE_JSON_SCHEMA,
+          },
+        }),
+      this.models
+    );
+
+    const rawText = response.text;
+    if (!rawText) {
+      throw new Error("Model Gemini tidak mengembalikan output revisi JSON.");
+    }
+
+    const output = parseRawAgentOutput(rawText);
+    if (output.type !== "plan") {
+      throw new Error(
+        `Revisi Kanonis wajib mengembalikan type="plan", bukan "${output.type}".`
+      );
+    }
+
     return {
       output,
       modelUsed,

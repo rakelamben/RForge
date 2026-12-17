@@ -3,16 +3,27 @@
 import * as React from "react";
 import { Info, ShieldWarning, Warning } from "@phosphor-icons/react";
 import type { FeedEntry } from "@/hooks/use-agent-session-stream";
-import type { AnswerFinding } from "@/lib/agent/schemas";
+import {
+  MAX_CANONICAL_REVISIONS,
+  type AnswerFinding,
+} from "@/lib/agent/schemas";
+import { InlineApprovalGate } from "@/components/workspace/inline-approval-gate";
 import { ToolCallSummary } from "@/components/workspace/tool-call-summary";
 import { cn } from "@/lib/utils";
 
 export interface ChatFeedProps {
   entries: FeedEntry[];
   isAwaitingClarify?: boolean;
+  isAwaitingApproval?: boolean;
   isStreaming?: boolean;
   onQuickAnswer?: (answerText: string) => void;
   onCancelClarify?: () => void;
+  onApprovePlan?: (options: {
+    secondConfirm: boolean;
+    simulateFailureLastStep: boolean;
+  }) => void;
+  onRejectPlan?: () => void;
+  onOpenArtifactPane?: () => void;
 }
 
 function FindingRow({ finding }: { finding: AnswerFinding }) {
@@ -61,16 +72,24 @@ function FindingRow({ finding }: { finding: AnswerFinding }) {
 export function ChatFeed({
   entries,
   isAwaitingClarify = false,
+  isAwaitingApproval = false,
   isStreaming = false,
   onQuickAnswer,
   onCancelClarify,
+  onApprovePlan,
+  onRejectPlan,
+  onOpenArtifactPane,
 }: ChatFeedProps) {
   let lastClarifyIndex = -1;
+  let lastPlanIndex = -1;
   for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i].kind === "clarify") {
+    if (lastClarifyIndex === -1 && entries[i].kind === "clarify") {
       lastClarifyIndex = i;
-      break;
     }
+    if (lastPlanIndex === -1 && entries[i].kind === "plan") {
+      lastPlanIndex = i;
+    }
+    if (lastClarifyIndex !== -1 && lastPlanIndex !== -1) break;
   }
 
   return (
@@ -93,6 +112,7 @@ export function ChatFeed({
               tools={entry.tools}
               isRunning={entry.isRunning}
               phaseMessage={entry.phaseMessage}
+              validationNote={entry.validationNote}
             />
           );
         }
@@ -146,6 +166,111 @@ export function ChatFeed({
                     ))}
                   </ul>
                 </div>
+              )}
+            </div>
+          );
+        }
+
+        if (entry.kind === "plan") {
+          const {
+            proposal,
+            plan,
+            validation,
+            routerFindings,
+            highRiskSummary,
+            isRevision,
+          } = entry;
+          const showApprovalCard =
+            isAwaitingApproval &&
+            entryIndex === lastPlanIndex &&
+            Boolean(onApprovePlan) &&
+            Boolean(onRejectPlan);
+
+          return (
+            <div
+              key={entry.id}
+              className="space-y-4 text-sm leading-relaxed text-ink"
+            >
+              {/* Unboxed AI Narrative directly on canvas per Frame 3 */}
+              <div className="space-y-2.5">
+                <p className="whitespace-pre-wrap text-ink">
+                  {isRevision
+                    ? `Rencana diperbarui (Revisi ${proposal.revisionCount}/${MAX_CANONICAL_REVISIONS}): ${plan.summary}`
+                    : plan.summary}{" "}
+                  <span className="text-muted-ink">
+                    ({validation.activeStepCount} perubahan aktif
+                    {validation.skippedStepCount > 0
+                      ? `, ${validation.skippedStepCount} dilewati`
+                      : ""}
+                    ).
+                  </span>
+                </p>
+
+                <ul className="space-y-1.5 text-[13.5px] leading-relaxed">
+                  {routerFindings.length > 0 && (
+                    <li className="flex gap-2 text-muted-ink">
+                      <span aria-hidden="true">&bull;</span>
+                      <span>
+                        <strong className="font-medium text-ink">
+                          Temuan router:
+                        </strong>{" "}
+                        {routerFindings.join(" ")}
+                      </span>
+                    </li>
+                  )}
+
+                  {plan.assumptions.length > 0 && (
+                    <li className="flex gap-2 text-muted-ink">
+                      <span aria-hidden="true">&bull;</span>
+                      <span>
+                        <strong className="font-medium text-ink">
+                          Asumsi default:
+                        </strong>{" "}
+                        {plan.assumptions.join("; ")}.
+                      </span>
+                    </li>
+                  )}
+
+                  {plan.unsupportedNotes.length > 0 && (
+                    <li className="flex gap-2 text-muted-ink">
+                      <span aria-hidden="true">&bull;</span>
+                      <span>
+                        <strong className="font-medium text-ink">
+                          Di luar cakupan v1:
+                        </strong>{" "}
+                        {plan.unsupportedNotes.join("; ")}.
+                      </span>
+                    </li>
+                  )}
+
+                  {highRiskSummary && (
+                    <li className="flex gap-2 font-medium text-status-risk">
+                      <span aria-hidden="true">&bull;</span>
+                      <span>{highRiskSummary}</span>
+                    </li>
+                  )}
+                </ul>
+
+                {showApprovalCard && onOpenArtifactPane && (
+                  <button
+                    type="button"
+                    onClick={onOpenArtifactPane}
+                    className="inline-flex cursor-pointer text-xs font-medium text-muted-ink underline decoration-hairline underline-offset-4 transition-colors hover:text-ink xl:hidden"
+                  >
+                    Buka rincian Plan &amp; Diff
+                  </button>
+                )}
+              </div>
+
+              {showApprovalCard && onApprovePlan && onRejectPlan && (
+                <InlineApprovalGate
+                  proposalVersion={proposal.version}
+                  requiresSecondConfirm={validation.requiresSecondConfirm}
+                  highRiskStepCount={validation.highRiskStepCount}
+                  isBusy={isStreaming}
+                  onApprove={onApprovePlan}
+                  onReject={onRejectPlan}
+                />
               )}
             </div>
           );

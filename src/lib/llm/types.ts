@@ -80,6 +80,20 @@ export interface TurnClassifyResult {
   fallbackTriggered: boolean;
 }
 
+export interface CanonicalRevisionInput {
+  routerLabel: string;
+  facts: RouterFacts;
+  currentPlan: PlanOutput;
+  instruction: string;
+  validationErrors?: string[];
+}
+
+export interface CanonicalRevisionResult {
+  output: PlanOutput;
+  modelUsed: string;
+  fallbackTriggered: boolean;
+}
+
 /**
  * Vendor-agnostic Seam #2: zero @google/genai types leak outside src/lib/llm/.
  */
@@ -90,4 +104,7 @@ export interface LlmGateway {
     toolRunner: ReadToolRunner
   ): Promise<InspectResult>;
   decideOrPlan(input: DecideInput): Promise<DecideResult>;
+  revisePlanCanonical(
+    input: CanonicalRevisionInput
+  ): Promise<CanonicalRevisionResult>;
 }

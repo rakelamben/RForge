@@ -1,14 +1,10 @@
 import { NextResponse } from "next/server";
 import { requireApiSession } from "@/lib/api-auth";
-import {
-  DrizzleSessionStore,
-  parseStoredAnswer,
-} from "@/lib/agent/session-store";
+import { isValidUuid } from "@/lib/agent/schemas";
+import { DrizzleSessionStore } from "@/lib/agent/session-store";
+import { toProposalView, toSessionView } from "@/lib/agent/orchestrator";
 
 export const maxDuration = 15;
-
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(
   request: Request,
@@ -18,7 +14,7 @@ export async function GET(
   if (response) return response;
 
   const { id } = await context.params;
-  if (!UUID_PATTERN.test(id)) {
+  if (!isValidUuid(id)) {
     return NextResponse.json(
       { error: "Format ID sesi tidak valid." },
       { status: 400 }
@@ -40,32 +36,11 @@ export async function GET(
     store.getActiveProposalForSession(record.id),
   ]);
 
+  const sessionView = toSessionView(record, { activeProposal });
+
   return NextResponse.json({
     session: {
-      id: record.id,
-      title: record.title,
-      routerTarget: record.routerTarget,
-      status: record.status,
-      brief: record.brief,
-      revisionCount: activeProposal?.revisionCount ?? record.revisionCount,
-      activeRunKind: record.activeRunKind,
-      activeProposal: activeProposal
-        ? {
-            id: activeProposal.id,
-            routerTarget: activeProposal.routerTarget,
-            status: activeProposal.status,
-            version: activeProposal.version,
-            goal: activeProposal.goal,
-            clarifyRounds: activeProposal.clarifyRounds,
-            revisionCount: activeProposal.revisionCount,
-            factsFingerprint: activeProposal.factsFingerprint,
-            expiresAt: activeProposal.expiresAt?.toISOString() ?? null,
-          }
-        : null,
-      answer: parseStoredAnswer(record.agentAnswer),
-      clarify: activeProposal?.clarifyQa?.pending ?? record.clarifyQa?.pending,
-      clarifyQa:
-        activeProposal?.clarifyQa?.history ?? record.clarifyQa?.history,
+      ...sessionView,
       messages: messages.map((m) => ({
         id: m.id,
         role: m.role,
@@ -76,15 +51,7 @@ export async function GET(
       })),
     },
     proposals: proposals.map((p) => ({
-      id: p.id,
-      routerTarget: p.routerTarget,
-      status: p.status,
-      version: p.version,
-      goal: p.goal,
-      clarifyRounds: p.clarifyRounds,
-      revisionCount: p.revisionCount,
-      factsFingerprint: p.factsFingerprint,
-      expiresAt: p.expiresAt?.toISOString() ?? null,
+      ...toProposalView(p),
       createdAt: p.createdAt.toISOString(),
       updatedAt: p.updatedAt.toISOString(),
     })),

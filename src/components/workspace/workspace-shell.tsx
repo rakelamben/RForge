@@ -6,12 +6,17 @@ import { Tooltip } from "radix-ui";
 import { SidebarSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import type { RouterTargetId } from "@/db/schema";
+import { MAX_CANONICAL_REVISIONS } from "@/lib/agent/schemas";
 import type { PublicRouterInfo } from "@/lib/router/types";
 import { useAgentSessionStream } from "@/hooks/use-agent-session-stream";
 import { Button } from "@/components/ui/button";
 import { SessionSidebar } from "@/components/workspace/session-sidebar";
 import { CommandComposer } from "@/components/workspace/command-composer";
-import { ArtifactPane } from "@/components/workspace/artifact-pane";
+import {
+  ArtifactPane,
+  type ArtifactTabDefinition,
+} from "@/components/workspace/artifact-pane";
+import { PlanDiffPanel } from "@/components/workspace/plan-diff-panel";
 import { BootstrapScriptModal } from "@/components/workspace/bootstrap-script-modal";
 import { StatusChip } from "@/components/workspace/status-chip";
 import { ChatFeed } from "@/components/workspace/chat-feed";
@@ -77,14 +82,38 @@ export function WorkspaceShell({
 
   const [leftSidebarOpen, setLeftSidebarOpen] = React.useState(true);
   const [rightArtifactOpen, setRightArtifactOpen] = React.useState(false);
+  const [activeArtifactTab, setActiveArtifactTab] = React.useState("plan-diff");
   const [bootstrapOpen, setBootstrapOpen] = React.useState(false);
 
   const [brief, setBrief] = React.useState("");
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   const feedEndRef = React.useRef<HTMLDivElement>(null);
 
-  const { state: stream, startSession, sendReply, cancelProposal, resetSession } =
-    useAgentSessionStream();
+  const {
+    state: stream,
+    startSession,
+    sendReply,
+    cancelProposal,
+    rejectProposal,
+    resetSession,
+  } = useAgentSessionStream();
+
+  const lastOpenedProposalKeyRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!stream.activeProposal || !stream.activeValidation) {
+      if (lastOpenedProposalKeyRef.current !== null) {
+        lastOpenedProposalKeyRef.current = null;
+        setRightArtifactOpen(false);
+      }
+      return;
+    }
+    const key = `${stream.activeProposal.id}-v${stream.activeProposal.version}`;
+    if (lastOpenedProposalKeyRef.current !== key) {
+      lastOpenedProposalKeyRef.current = key;
+      setRightArtifactOpen(true);
+      setActiveArtifactTab("plan-diff");
+    }
+  }, [stream.activeProposal, stream.activeValidation]);
 
   const selectedRouter =
     routers.find((r) => r.id === selectedRouterId) ?? routers[0] ?? null;
@@ -169,6 +198,8 @@ export function WorkspaceShell({
   function handleResetNewSession() {
     resetSession();
     setBrief("");
+    setRightArtifactOpen(false);
+    lastOpenedProposalKeyRef.current = null;
     textareaRef.current?.focus();
   }
 
@@ -210,7 +241,9 @@ export function WorkspaceShell({
   async function handleRetryLastError() {
     const failed = stream.lastFailedAction;
     if (!failed || stream.isStreaming) return;
-    if (failed.kind === "reply") {
+    if (failed.kind === "reject") {
+      await handleRejectPlan();
+    } else if (failed.kind === "reply") {
       await sendReply(failed.message, () => setBrief(""));
     } else {
       await startSession(failed.routerTarget, failed.brief, () => setBrief(""));
@@ -222,10 +255,56 @@ export function WorkspaceShell({
     textareaRef.current?.focus();
   }
 
+  function handleApprovePlan(options: {
+    secondConfirm: boolean;
+    simulateFailureLastStep: boolean;
+  }) {
+    toast.info(
+      options.simulateFailureLastStep
+        ? "Persetujuan terverifikasi (Mode Uji Demo aktif). Eksekusi perubahan & simulasi Auto-Rollback akan segera tersedia."
+        : "Persetujuan terverifikasi. Eksekusi perubahan & pengujian otomatis ke router akan segera tersedia."
+    );
+  }
+
+  async function handleRejectPlan() {
+    const ok = await rejectProposal();
+    if (ok) {
+      toast.info("Rencana ditolak. Tidak ada perubahan yang diterapkan.");
+    }
+  }
+
+  const isAwaitingApproval = stream.status === "AWAIT_APPROVAL";
+  const revisionLimitReached =
+    isAwaitingApproval && stream.revisionCount >= MAX_CANONICAL_REVISIONS;
+
   const composerPlaceholder =
     stream.status === "AWAIT_CLARIFY"
       ? "Tulis jawaban klarifikasi Anda di sini..."
-      : "Tulis kebutuhan jaringan atau tanyakan status router... Contoh: Buat 2 subnet untuk kos (penghuni & tamu limit 5M), isolasi tamu dari LAN.";
+      : isAwaitingApproval
+        ? 'Tulis revisi rencana... (mis. "Ubah limit tamu ke 10M" atau "Hapus subnet tamu")'
+        : "Tulis kebutuhan jaringan atau tanyakan status router... Contoh: Buat 2 subnet untuk kos (penghuni & tamu limit 5M), isolasi tamu dari LAN.";
+
+  const artifactTabs: ArtifactTabDefinition[] = stream.activeValidation
+    ? [
+        {
+          id: "plan-diff",
+          label: "Plan & Diff",
+          content: <PlanDiffPanel validation={stream.activeValidation} />,
+        },
+        {
+          id: "config-test",
+          label: "Config Test",
+          disabled: true,
+          content: null,
+        },
+        {
+          id: "handover-bast",
+          label: "Laporan BAST",
+          disabled: true,
+          content: null,
+        },
+      ]
+    : [];
 
   return (
     <Tooltip.Provider delayDuration={200}>
@@ -432,10 +511,19 @@ export function WorkspaceShell({
                     <ChatFeed
                       entries={stream.feed}
                       isAwaitingClarify={stream.status === "AWAIT_CLARIFY"}
+                      isAwaitingApproval={isAwaitingApproval}
                       isStreaming={stream.isStreaming}
                       onQuickAnswer={handleQuickClarifyAnswer}
                       onCancelClarify={() => {
                         void cancelProposal();
+                      }}
+                      onApprovePlan={handleApprovePlan}
+                      onRejectPlan={() => {
+                        void handleRejectPlan();
+                      }}
+                      onOpenArtifactPane={() => {
+                        setRightArtifactOpen(true);
+                        setActiveArtifactTab("plan-diff");
                       }}
                     />
 
@@ -466,7 +554,9 @@ export function WorkspaceShell({
                       streamingLabel={
                         stream.status === "INSPECTING"
                           ? "Memeriksa..."
-                          : "Menyusun..."
+                          : stream.status === "VALIDATING"
+                            ? "Memvalidasi..."
+                            : "Menyusun..."
                       }
                       onRefreshRouters={refreshRouters}
                       onOpenBootstrap={() => setBootstrapOpen(true)}
@@ -476,7 +566,24 @@ export function WorkspaceShell({
                       onSubmit={handleSendBrief}
                       placeholder={composerPlaceholder}
                       submitLabel={
-                        stream.status === "AWAIT_CLARIFY" ? "Jawab" : "Kirim"
+                        stream.status === "AWAIT_CLARIFY"
+                          ? "Jawab"
+                          : isAwaitingApproval
+                            ? "Revisi"
+                            : "Kirim"
+                      }
+                      submitVariant={
+                        isAwaitingApproval ? "forgeSecondary" : "forgePrimary"
+                      }
+                      revisionCounterLabel={
+                        isAwaitingApproval
+                          ? `Revisi ${stream.revisionCount}/${MAX_CANONICAL_REVISIONS}`
+                          : undefined
+                      }
+                      revisionLimitNote={
+                        revisionLimitReached
+                          ? `Batas ${MAX_CANONICAL_REVISIONS}/${MAX_CANONICAL_REVISIONS} revisi tercapai — Anda tetap dapat menanyakan detail rencana, klik Approve, atau Tolak.`
+                          : undefined
                       }
                       modelDisplayLabel={activeModelLabel}
                       fallbackTriggered={stream.fallbackTriggered}
@@ -491,6 +598,17 @@ export function WorkspaceShell({
           <ArtifactPane
             open={rightArtifactOpen}
             onClose={() => setRightArtifactOpen(false)}
+            tabs={artifactTabs}
+            activeTabId={activeArtifactTab}
+            onSelectTab={setActiveArtifactTab}
+            footerLeft={
+              selectedRouter
+                ? `${selectedRouter.label}${selectedRouter.version ? ` · RouterOS ${selectedRouter.version}` : ""}`
+                : undefined
+            }
+            footerRight={
+              stream.activeValidation ? "Auto-rollback aktif" : undefined
+            }
           />
         </div>
 
