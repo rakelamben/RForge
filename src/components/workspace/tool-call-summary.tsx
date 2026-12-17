@@ -134,7 +134,7 @@ export function ToolCallSummary({
                     <span className="font-medium">{tool.label}</span>
                   </div>
                   {tool.durationMs !== undefined && (
-                    <span className="font-mono text-xs text-faint-ink">
+                    <span className="font-mono text-xs text-muted-ink">
                       {tool.durationMs}ms
                     </span>
                   )}

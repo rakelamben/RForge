@@ -10,7 +10,7 @@
 
 ## Ringkasan Eksekutif (Executive Takeaways untuk RForge)
 
-Masalah yang dihadapi RForge—**satu thread chat di mana pengguna bebas berpindah antara sapaan kasual, diagnostik baca-saja, klarifikasi multi-turn, review/revisi rencana, eksekusi mutasi router, verifikasi, rollback, dan tugas lanjutan pada perangkat nyata**—adalah kelas masalah klasik *Conversational HITL Infrastructure Agent*.
+Masalah yang dihadapi RForge—**satu thread chat di mana pengguna bebas berpindah antara sapaan kasual, diagnostik read-only, klarifikasi multi-turn, review/revisi rencana, eksekusi mutasi router, verifikasi, rollback, dan tugas lanjutan pada perangkat nyata**—adalah kelas masalah klasik *Conversational HITL Infrastructure Agent*.
 
 Sintesis lintas 5 ekosistem primer (**LangGraph**, **Anthropic**, **OpenAI Agents SDK / Responses API**, **Vercel AI SDK**, serta **AWS Bedrock Agents / AG-UI / XState / Terraform / Kubernetes / Temporal**) menghasilkan **6 kesimpulan arsitektural wajib untuk RForge**:
 
@@ -179,7 +179,7 @@ Bagian ini menjawab secara konkret bagaimana model ortogonal menangani 6 skenari
      - `revise_plan` (*"ubah subnet tamu ke 192.168.50.0/24"*): jalankan alur **Canonical State Replacement** (`revision_count + 1`, maks 10), validasi ulang 9-rule Validator, naikkan `proposal.version` (`v1 → v2`), dan reset centang `highRiskConfirmed` di UI.
      - `reject_or_cancel` (*"batalkan rencananya"*): transisikan `proposal.status = 'REJECTED'` (mirip `RunState.reject()` di OpenAI Agents SDK).
      - `new_unrelated_request` (*"cek dulu port mana yang nyala"* atau *"buatkan hotspot aja"*):
-       - Jika **read-only diagnostic**: jalankan inspeksi baca-saja dan tampilkan jawaban di chat **sembari mempertahankan atau menandai proposal aktif sebagai `NEEDS_RECHECK`** (jika fakta router ternyata berubah!).
+       - Jika **read-only diagnostic**: jalankan inspeksi read-only dan tampilkan jawaban di chat **sembari mempertahankan atau menandai proposal aktif sebagai `NEEDS_RECHECK`** (jika fakta router ternyata berubah!).
        - Jika **config request baru**: tandai proposal lama `SUPERSEDED` dan buat `change_proposal` baru (atau tawarkan konfirmasi bila proposal lama sudah mengalami revisi > 0).
 
 ### Skenario 3: Router Target Switching di Dalam Sesi Chat yang Sudah Ada

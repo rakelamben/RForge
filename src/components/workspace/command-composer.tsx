@@ -102,9 +102,9 @@ export function CommandComposer({
                   <>
                     <span
                       aria-hidden="true"
-                      className="h-[7px] w-[7px] shrink-0 animate-pulse rounded-full bg-status-warn"
+                      className="h-[7px] w-[7px] shrink-0 animate-pulse rounded-full bg-status-warn motion-reduce:animate-none"
                     />
-                    <span className="animate-pulse font-mono text-xs font-medium text-muted-ink">
+                    <span className="animate-pulse font-mono text-xs font-medium text-muted-ink motion-reduce:animate-none">
                       Checking...
                     </span>
                   </>
@@ -219,7 +219,10 @@ export function CommandComposer({
           >
             <ArrowsClockwise
               weight="bold"
-              className={cn("h-3.5 w-3.5", isCheckingRouters && "animate-spin")}
+              className={cn(
+                "h-3.5 w-3.5",
+                isCheckingRouters && "animate-spin motion-reduce:animate-none"
+              )}
               aria-hidden="true"
             />
           </button>
@@ -353,7 +356,7 @@ export function CommandComposer({
           </div>
 
           <div className="flex items-center gap-3">
-            <span className="hidden text-xs text-faint-ink sm:inline">
+            <span className="hidden text-xs text-muted-ink sm:inline">
               Enter untuk kirim
             </span>
             {/* Compact 36px CTA: Secondary during AWAIT_APPROVAL so Approve & Apply stays the sole Primary #FF1E01 CTA */}

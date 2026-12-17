@@ -495,12 +495,19 @@ export function validatePlanDeterministically(params: {
             }
           }
 
+          // Prevent multiple DHCP servers on the exact same interface (RouterOS requires 1 DHCP server per L2 interface)
+          if (seenDhcpSubnets.some((prev) => prev.interfaceName === iface)) {
+            errors.push(
+              `Interface "${iface}" sudah memiliki DHCP server lain dalam rencana. Untuk subnet terpisah pada router dengan 1 port kosong, buat bridge terpisah dengan ports: [] lalu pasang IP dan DHCP subnet kedua pada bridge baru tersebut.`
+            );
+          }
+
           // Exact network & gateway match with planned IP on same interface (order-independent)
           const matchingPlanned = plannedIpByInterface.get(iface);
           if (matchingPlanned) {
             if (parsedNet.normalized !== matchingPlanned.parsed.normalized) {
               errors.push(
-                `Subnet DHCP ${parsedNet.normalized} harus sama persis dengan subnet IP pada ${iface} (${matchingPlanned.parsed.normalized}).`
+                `Subnet DHCP ${parsedNet.normalized} harus sama persis dengan subnet IP pada ${iface} (${matchingPlanned.parsed.normalized}). Jika butuh 2 subnet terpisah, buat bridge terpisah (ports: []) untuk subnet kedua.`
               );
             }
             if (gwInt !== null && gwInt !== matchingPlanned.parsed.ipInt) {

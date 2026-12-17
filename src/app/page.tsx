@@ -83,20 +83,20 @@ export default async function LandingPage() {
 
       {/* Top Navbar (68px exact per FigCraft Frame 1) */}
       <header className="relative z-10 border-b border-nav-border bg-surface/92 backdrop-blur-sm">
-        <div className="mx-auto flex h-[68px] w-full max-w-[1200px] items-center justify-between px-6 xl:px-0">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex h-[68px] w-full max-w-[1200px] items-center justify-between gap-3 px-6 xl:px-0">
+          <div className="flex min-w-0 items-center gap-3">
             <Image
               src="/rforge-logo.png"
               alt="Logo RForge"
               width={34}
               height={34}
-              priority
-              className="rounded-[8px]"
+              loading="eager"
+              className="shrink-0 rounded-[8px]"
             />
             <span className="text-[20px] font-bold tracking-[-0.025em] text-ink">
               RForge
             </span>
-            <span className="flex h-6 items-center rounded-[6px] border border-hairline bg-subtle px-[9px] font-mono text-xs font-medium text-muted-ink">
+            <span className="hidden h-6 shrink-0 items-center whitespace-nowrap rounded-[6px] border border-hairline bg-subtle px-[9px] font-mono text-xs font-medium text-muted-ink sm:flex">
               RouterOS v7.1+
             </span>
           </div>
@@ -194,7 +194,8 @@ export default async function LandingPage() {
                     alt={item.alt}
                     width={244}
                     height={152}
-                    className="max-h-[150px] w-auto object-contain dark:invert dark:opacity-90 dark:mix-blend-screen"
+                    loading="eager"
+                    className="max-h-[150px] w-auto object-contain dark:invert dark:contrast-125 dark:opacity-90 dark:mix-blend-screen"
                   />
                 </div>
               </div>
@@ -216,7 +217,7 @@ export default async function LandingPage() {
             <RouterSetupGuideTrigger />
             <a
               href="#alur-kerja"
-              className="text-ink underline-offset-4 transition-colors hover:text-forge-primary hover:underline"
+              className="text-ink underline-offset-4 transition-colors motion-reduce:transition-none hover:text-forge-primary hover:underline"
             >
               Dokumentasi
             </a>
@@ -224,7 +225,7 @@ export default async function LandingPage() {
               href="https://github.com/rakelamben/RForge"
               target="_blank"
               rel="noopener noreferrer"
-              className="text-ink underline-offset-4 transition-colors hover:text-forge-primary hover:underline"
+              className="text-ink underline-offset-4 transition-colors motion-reduce:transition-none hover:text-forge-primary hover:underline"
             >
               GitHub
             </a>

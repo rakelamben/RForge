@@ -864,12 +864,12 @@ export function WorkspaceShell({
 
           <div className="flex min-w-0 flex-1 items-center justify-between gap-4 px-4 sm:px-5">
             <div className="flex min-w-0 items-center gap-2">
-              <span className="truncate font-mono text-xs font-medium text-muted-ink">
+              <span className="hidden truncate font-mono text-xs font-medium text-muted-ink sm:inline">
                 {selectedRouter?.label ?? "Router"}
               </span>
               <span
                 aria-hidden="true"
-                className="font-mono text-xs text-faint-ink"
+                className="hidden font-mono text-xs text-faint-ink sm:inline"
               >
                 /
               </span>
@@ -1026,8 +1026,8 @@ export function WorkspaceShell({
                     >
                       +
                     </span>
-                    <p className="text-xs text-faint-ink">
-                      Inspeksi baca-saja otomatis &middot; Persetujuan sebelum
+                    <p className="text-xs text-muted-ink">
+                      Inspeksi read-only otomatis &middot; Persetujuan sebelum
                       perubahan &middot; Auto-rollback aktif
                     </p>
                   </div>

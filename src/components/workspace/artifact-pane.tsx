@@ -77,7 +77,7 @@ export function ArtifactPane({
                 disabled={tab.disabled}
                 onClick={() => onSelectTab?.(tab.id)}
                 className={cn(
-                  "relative h-full cursor-pointer px-0.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50 disabled:cursor-not-allowed disabled:text-faint-ink",
+                  "relative h-full cursor-pointer px-0.5 text-[13px] font-medium transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50 disabled:cursor-not-allowed disabled:text-faint-ink",
                   isActive
                     ? "font-semibold text-ink"
                     : "text-muted-ink hover:text-ink"

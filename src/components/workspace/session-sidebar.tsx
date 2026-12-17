@@ -237,7 +237,7 @@ function SidebarColumn({
                 <p className="text-[12.5px] font-semibold text-muted-ink">
                   Belum ada sesi
                 </p>
-                <p className="mt-1 text-xs leading-[1.48] text-faint-ink">
+                <p className="mt-1 text-xs leading-[1.48] text-muted-ink">
                   Tulis brief atau pilih preset untuk memulai sesi pertama.
                 </p>
               </div>

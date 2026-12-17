@@ -674,6 +674,132 @@ describe("Ticket 05: Safe APPLY, Atomic Lock, Pre-Apply Drift, Ordered Rollback 
     expect(wifiAfter[0]?.disabled).toBe("true");
   });
 
+  it("applies configure_wifi on legacy hAP (wifiDriver: wireless / /interface/wireless) and restores master radio snapshot on rollback", async () => {
+    const legacyHapProfile: RouterProfile = {
+      ...CHR_PROFILE,
+      id: "hap-fisik",
+      label: "MikroTik hAP Legacy Wireless",
+      hasWifi: true,
+      wifiDriver: "wireless",
+      isSandbox: false,
+    };
+
+    const router = new InMemoryRouterClient({
+      enforceReverseDependencies: true,
+      hasWifi: true,
+      initialTables: {
+        "/interface/wifi": [],
+        "/interface/wireless": [
+          {
+            ".id": "*20",
+            name: "wlan1",
+            ssid: "Legacy-Office",
+            disabled: "true",
+          },
+        ],
+      },
+    });
+
+    const wifiPlan: PlanOutput = {
+      type: "plan",
+      summary: "Setup bridge dan WiFi legacy pada hAP.",
+      assumptions: [],
+      unsupportedNotes: [],
+      steps: [
+        {
+          stepId: "s1",
+          intent: "create_bridge",
+          humanSummary: "Buat bridge br-penghuni pada ether3",
+          params: { name: "br-penghuni", ports: ["ether3"] },
+        },
+        {
+          stepId: "s2",
+          intent: "configure_wifi",
+          humanSummary: "Atur SSID Kos-Utama dan Kos-Tamu pada wireless legacy",
+          params: {
+            masterSsid: "Kos-Utama",
+            guestSsid: "Kos-Tamu",
+            passphrase: "password1234",
+            bridge: "br-penghuni",
+          },
+        },
+      ],
+    };
+
+    const store = new InMemorySessionStore();
+    const lockStore = new InMemoryRouterLockStore();
+    const llm = new ScriptedLlmGateway({ decideQueue: [wifiPlan] });
+    const session = await runInspectAndDecide({
+      userId: "u1",
+      profile: legacyHapProfile,
+      brief: "Setup WiFi kos legacy",
+      routerClient: router,
+      llmGateway: llm,
+      store,
+      emit: createEventCollector().emit,
+    });
+    expect(session.status).toBe("AWAIT_APPROVAL");
+
+    const pre = await precheckAndAcquireApply({
+      session,
+      profile: legacyHapProfile,
+      userId: "u1",
+      secondConfirm: true,
+      routerClient: router,
+      store,
+      lockStore,
+    });
+    expect(pre.ok).toBe(true);
+    if (!pre.ok) return;
+
+    const applied = await executeApprovedApply({
+      session,
+      proposal: pre.proposal,
+      leaseRunId: pre.leaseRunId,
+      profile: legacyHapProfile,
+      secondConfirm: true,
+      simulateFailureLastStep: false,
+      routerClient: router,
+      store,
+      lockStore,
+      emit: createEventCollector().emit,
+    });
+
+    expect(applied.status).toBe("DONE");
+    const wirelessRows = await router.getRaw("/interface/wireless");
+    expect(wirelessRows.find((w) => w.name === "wlan1")?.ssid).toBe(
+      "Kos-Utama"
+    );
+    expect(wirelessRows.find((w) => w.name === "wlan1")?.disabled).toBe(
+      "false"
+    );
+    const guestAp = wirelessRows.find((w) => w.ssid === "Kos-Tamu");
+    expect(guestAp?.["master-interface"]).toBe("wlan1");
+    expect(guestAp?.name).toBe("wifi-tamu");
+
+    const bridgePorts = await router.getRaw("/interface/bridge/port");
+    expect(bridgePorts.some((p) => p.interface === "wlan1")).toBe(true);
+    expect(bridgePorts.some((p) => p.interface === "wifi-tamu")).toBe(true);
+
+    // Manual rollback removes bridge ports + virtual AP and restores master wlan1 snapshot
+    const rolled = await runManualRollback({
+      session: applied,
+      profile: legacyHapProfile,
+      userId: "u1",
+      routerClient: router,
+      store,
+      lockStore,
+    });
+    expect(rolled.ok).toBe(true);
+    if (rolled.ok) {
+      expect(rolled.rollback.completed).toBe(true);
+    }
+    const wirelessAfter = await router.getRaw("/interface/wireless");
+    expect(wirelessAfter).toHaveLength(1);
+    expect(wirelessAfter[0]?.ssid).toBe("Legacy-Office");
+    expect(wirelessAfter[0]?.disabled).toBe("true");
+  });
+
   it("rejects stale expectedVersion and duplicate idempotencyKey BEFORE taking router_locks, and blocks retest during active MUTATION lease", async () => {
     const router = new InMemoryRouterClient({ enforceReverseDependencies: true });
     const store = new InMemorySessionStore();

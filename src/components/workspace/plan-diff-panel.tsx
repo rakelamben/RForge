@@ -31,7 +31,7 @@ function StepDiffRow({
       open={open}
       onOpenChange={setOpen}
       className={cn(
-        "transition-colors",
+        "transition-colors motion-reduce:transition-none",
         isHighRisk && "border-l-4 border-forge-primary-depth",
         isHighRisk && open && "bg-status-risk-bg/35"
       )}
@@ -40,7 +40,7 @@ function StepDiffRow({
         <button
           type="button"
           className={cn(
-            "flex w-full cursor-pointer items-start gap-2.5 px-4 py-3 text-left transition-colors hover:bg-subtle/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-forge-primary/50",
+            "flex w-full cursor-pointer items-start gap-2.5 px-4 py-3 text-left transition-colors motion-reduce:transition-none hover:bg-subtle/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-forge-primary/50",
             step.willSkip && "opacity-80"
           )}
         >

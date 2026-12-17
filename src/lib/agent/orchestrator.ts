@@ -727,7 +727,7 @@ async function finalizeDecisionOutput(params: {
     fallbackTriggered: decideFallbackTriggered,
     summary:
       output.type === "answer"
-        ? "Agen menghasilkan jawaban baca-saja."
+        ? "Agen menghasilkan jawaban read-only."
         : output.type === "clarify"
           ? `Agen meminta klarifikasi (${output.questions.length} pertanyaan).`
           : `Agen menyusun rencana (${output.steps.length} langkah) menuju Validator.`,
@@ -1022,7 +1022,7 @@ export async function runInspectAndDecide(params: {
       llmGateway,
       store,
       emit,
-      phaseMessage: "Memeriksa kondisi router secara baca-saja...",
+      phaseMessage: "Memeriksa kondisi router secara read-only...",
     });
 
     currentPhase = "PLAN";

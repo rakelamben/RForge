@@ -130,7 +130,7 @@ Boleh: proyek lama (belum pernah menang) jika fitur agen dibangun signifikan sel
 ### 5.2 Ruang lingkup kompetisi
 
 - ✅ **Hanya alur setup** untuk versi kompetisi. Fitur lain masuk roadmap.
-- Alur utama (7 langkah): **Brief → Klarifikasi → Inspeksi (baca-saja) → Rencana (dekomposisi) → Review diff + persetujuan → Apply + verifikasi (rollback bila gagal) → Laporan serah-terima klien.**
+- Alur utama (7 langkah): **Brief → Klarifikasi → Inspeksi (read-only) → Rencana (dekomposisi) → Review diff + persetujuan → Apply + verifikasi (rollback bila gagal) → Laporan serah-terima klien.**
 - 🔶 **Lima fitur utama untuk proposal** (rubrik/templat meminta 3–5): (1) Brief-to-Plan Agent, (2) Validasi pra-apply + review diff dengan HITL bertingkat, (3) Apply aman dengan verifikasi & auto-rollback, (4) Laporan serah-terima otomatis, (5) Registri klien/router + audit trail.
 - **Ditunda ke roadmap:** troubleshooting, operasi multi-klien/bulk, billing voucher hotspot.
 - 🔶 Stretch (hanya jika minggu hardening selesai lebih cepat): tombol **Health Check** read-only.

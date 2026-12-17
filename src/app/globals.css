@@ -22,7 +22,7 @@
   --border-nav: #e2e5e4;
   --text-primary: #0d0d0d;
   --text-muted: #515558;
-  --text-faint: #9ea3a6;
+  --text-faint: #64696e;
 
   /* Semantic Status Tokens (docs/05-ui-design-system.md §3.3) */
   --status-pass: #047857;
@@ -46,7 +46,7 @@
   --border-nav: #26292e;
   --text-primary: #f4f5f6;
   --text-muted: #a0a6ac;
-  --text-faint: #676e75;
+  --text-faint: #828991;
 
   --status-pass: #34d399;
   --status-pass-bg: #052e16;

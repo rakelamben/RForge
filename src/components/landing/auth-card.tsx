@@ -4,7 +4,6 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Tabs } from "radix-ui";
 import {
-  ArrowRight,
   CircleNotch,
   SignOut,
   UserCircle,
@@ -204,8 +203,7 @@ export function AuthCard({
             className="h-[44px] w-full text-[14.5px]"
             onClick={() => router.push("/workspace")}
           >
-            <span>Buka Workspace</span>
-            <ArrowRight weight="bold" className="h-4 w-4" aria-hidden="true" />
+            Buka Workspace
           </Button>
           <Button
             type="button"
@@ -338,7 +336,7 @@ export function AuthCard({
               <>
                 <CircleNotch
                   weight="bold"
-                  className="h-4 w-4 animate-spin"
+                  className="h-4 w-4 animate-spin motion-reduce:animate-none"
                   aria-hidden="true"
                 />
                 <span>Memproses...</span>
@@ -371,7 +369,7 @@ export function AuthCard({
           <>
             <CircleNotch
               weight="bold"
-              className="h-4 w-4 animate-spin"
+              className="h-4 w-4 animate-spin motion-reduce:animate-none"
               aria-hidden="true"
             />
             <span>Masuk ke akun demo...</span>

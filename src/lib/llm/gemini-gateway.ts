@@ -291,7 +291,7 @@ export class GeminiLlmGateway implements LlmGateway {
               `Hardware WiFi: ${input.hasWifi ? "Ada" : "Tidak ada (CHR)"}`,
               `Interface terlindungi: ${input.protectedInterfaces.join(", ")}`,
               `Brief teknisi:\n${input.brief}`,
-              "Panggil tools inspeksi baca-saja yang diperlukan untuk mengumpulkan fakta router.",
+              "Panggil tools inspeksi read-only yang diperlukan untuk mengumpulkan fakta router.",
             ].join("\n"),
           },
         ],

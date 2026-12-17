@@ -135,7 +135,7 @@ export function BootstrapScriptModal({
               <div className="flex items-center justify-center gap-2 rounded-xl border border-hairline bg-subtle py-12 text-xs text-muted-ink">
                 <CircleNotch
                   weight="bold"
-                  className="h-4 w-4 animate-spin"
+                  className="h-4 w-4 animate-spin motion-reduce:animate-none"
                   aria-hidden="true"
                 />
                 <span>Memuat template script...</span>
