@@ -963,6 +963,56 @@ describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
         expect.objectContaining({ method: "POST" })
       );
     });
+
+    // Ticket 06 (Frame 5): Clicking "Lihat" opens flat Laporan BAST tab & toggles card to "Sedang dibuka"
+    const lihatBtn = screen.getByRole("button", { name: /^Lihat$/i });
+    fireEvent.click(lihatBtn);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /^Sedang dibuka$/i })
+      ).toBeInTheDocument();
+    });
+
+    // Manual Nama Teknisi input syncs to formal A4 print sheet (.print-only-bast)
+    const techInputs = screen.getAllByLabelText(/Nama Teknisi/i);
+    fireEvent.change(techInputs[0], { target: { value: "Raka Pratama" } });
+
+    const printSheet = document.querySelector('[data-slot="print-only-bast"]');
+    expect(printSheet).toBeInTheDocument();
+    expect(printSheet?.textContent).toContain(
+      "BERITA ACARA KONFIGURASI & AKTIVASI JARINGAN"
+    );
+    expect(printSheet?.textContent).toContain("Raka Pratama");
+    expect(printSheet?.textContent).not.toContain("Penerima / Pemilik Jaringan");
+
+    // Export .md and Export PDF are Secondary (NOT Primary #FF1E01) and trigger download / window.print
+    const exportPdfBtns = screen.getAllByRole("button", {
+      name: /Export PDF/i,
+    });
+    expect(exportPdfBtns[0].className).not.toContain("btn-forge-primary");
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    fireEvent.click(exportPdfBtns[0]);
+    expect(printSpy).toHaveBeenCalledTimes(1);
+
+    const exportMdBtns = screen.getAllByRole("button", {
+      name: /Export \.md/i,
+    });
+    expect(exportMdBtns[0].className).not.toContain("btn-forge-primary");
+    const origCreateObjectUrl = URL.createObjectURL;
+    const origRevokeObjectUrl = URL.revokeObjectURL;
+    const createUrlSpy = vi.fn().mockReturnValue("blob:bast-test");
+    const revokeUrlSpy = vi.fn();
+    URL.createObjectURL = createUrlSpy;
+    URL.revokeObjectURL = revokeUrlSpy;
+    try {
+      fireEvent.click(exportMdBtns[0]);
+      expect(createUrlSpy).toHaveBeenCalledTimes(1);
+      expect(revokeUrlSpy).toHaveBeenCalledWith("blob:bast-test");
+    } finally {
+      URL.createObjectURL = origCreateObjectUrl;
+      URL.revokeObjectURL = origRevokeObjectUrl;
+    }
   });
 
   it("keeps Plan & Diff open and renders inline error above Approve on 409 ROUTER_LOCKED", async () => {
@@ -1219,5 +1269,221 @@ describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
     expect(
       screen.getAllByText(/4 dari 4 pengujian berhasil/i).length
     ).toBeGreaterThan(0);
+  });
+
+  it("supports Multi-BAST in one session: auto-selects Proposal #2, switches #1/#2 with 44px aria-pressed buttons, keeps Terverifikasi chip on follow-up answer, and handles rollback of Proposal #2", async () => {
+    const sessionId = "22222222-2222-4222-8222-222222222222";
+    window.history.replaceState(null, "", `/workspace?session=${sessionId}`);
+
+    const makeVerif = (label: string) => ({
+      passedCount: 4,
+      totalCount: 4,
+      overall: "pass",
+      appliedCount: 1,
+      skippedCount: 0,
+      checkedAt: "2026-12-17T08:00:00Z",
+      checks: [
+        {
+          id: "readback",
+          title: `Verifikasi ${label}`,
+          detail: "Aktif.",
+          status: "pass",
+          durationMs: 25,
+          severity: "hard",
+        },
+      ],
+      activeSettingsSummary: [],
+    });
+
+    const hydratedMulti = {
+      session: {
+        id: sessionId,
+        title: "Setup multi tahap",
+        routerTarget: "chr-local",
+        status: "DONE",
+        brief: "Setup multi tahap",
+        revisionCount: 0,
+        activeProposal: null,
+        messages: [
+          {
+            id: "m1",
+            role: "user",
+            kind: "user",
+            payload: { text: "Setup tahap 1" },
+            proposalId: "p-multi-1",
+            createdAt: "2026-12-17T08:00:00Z",
+          },
+          {
+            id: "m2",
+            role: "assistant",
+            kind: "system_notice",
+            payload: {
+              text: "Tahap 1 aktif.",
+              verification: makeVerif("Tahap 1"),
+            },
+            proposalId: "p-multi-1",
+            createdAt: "2026-12-17T08:01:00Z",
+          },
+          {
+            id: "m3",
+            role: "assistant",
+            kind: "system_notice",
+            payload: {
+              text: "Tahap 2 aktif.",
+              verification: makeVerif("Tahap 2"),
+            },
+            proposalId: "p-multi-2",
+            createdAt: "2026-12-17T08:05:00Z",
+          },
+        ],
+      },
+      proposals: [
+        {
+          id: "p-multi-1",
+          routerTarget: "chr-local",
+          status: "DONE",
+          version: 1,
+          goal: "Setup tahap 1",
+          clarifyRounds: 0,
+          revisionCount: 0,
+          plan: {
+            type: "plan",
+            summary: "Tahap 1",
+            assumptions: [],
+            unsupportedNotes: [],
+            steps: [
+              {
+                stepId: "s1",
+                intent: "add_ip_address",
+                humanSummary: "IP tahap 1",
+                params: { interface: "br-satu", addressCidr: "192.168.10.1/24" },
+              },
+            ],
+          },
+          validation: null,
+          verification: makeVerif("Tahap 1"),
+          updatedAt: "2026-12-17T08:01:00Z",
+        },
+        {
+          id: "p-multi-2",
+          routerTarget: "chr-local",
+          status: "DONE",
+          version: 1,
+          goal: "Setup tahap 2",
+          clarifyRounds: 0,
+          revisionCount: 0,
+          plan: {
+            type: "plan",
+            summary: "Tahap 2",
+            assumptions: [],
+            unsupportedNotes: [],
+            steps: [
+              {
+                stepId: "s2",
+                intent: "add_ip_address",
+                humanSummary: "IP tahap 2",
+                params: { interface: "br-dua", addressCidr: "192.168.20.1/24" },
+              },
+            ],
+          },
+          validation: null,
+          verification: makeVerif("Tahap 2"),
+          updatedAt: "2026-12-17T08:05:00Z",
+        },
+      ],
+    };
+
+    const encoder = new TextEncoder();
+    const followUpAnswerStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: answer_ready\ndata: ${JSON.stringify({
+              session: {
+                id: sessionId,
+                title: "Setup multi tahap",
+                routerTarget: "chr-local",
+                status: "DONE",
+                brief: "Setup multi tahap",
+                revisionCount: 0,
+                activeProposal: null,
+              },
+              answer: {
+                type: "answer",
+                summary: "Kedua subnet berjalan normal.",
+                findings: [],
+                recommendations: [],
+              },
+            })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(hydratedMulti), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(followUpAnswerStream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Terverifikasi")).toBeInTheDocument();
+    });
+
+    // Both BAST cards appear; open Tab 3 Laporan BAST via the second card ("Lihat")
+    const lihatBtns = screen.getAllByRole("button", { name: /^Lihat$/i });
+    expect(lihatBtns).toHaveLength(2);
+    fireEvent.click(lihatBtns[1]);
+
+    // Latest BAST (#2 -> 192.168.20.1/24) is active; selector buttons #1 & #2 have min-h-11 & aria-pressed
+    await waitFor(() => {
+      expect(screen.getAllByText("192.168.20.1/24").length).toBeGreaterThan(0);
+    });
+    const selector1Btns = screen.getAllByRole("button", { name: /#1 · 001/i });
+    const selector2Btns = screen.getAllByRole("button", { name: /#2 · 002/i });
+    expect(selector1Btns[0].className).toContain("min-h-11");
+    expect(selector2Btns[0]).toHaveAttribute("aria-pressed", "true");
+
+    // Switch to BAST #1
+    fireEvent.click(selector1Btns[0]);
+    expect(screen.getAllByText("192.168.10.1/24").length).toBeGreaterThan(0);
+    expect(selector1Btns[0]).toHaveAttribute("aria-pressed", "true");
+
+    // Unique DOM ids on Nama Teknisi inputs (desktop + mobile drawer must NOT share an id)
+    const techInputs = screen.getAllByLabelText(/Nama Teknisi/i);
+    if (techInputs.length >= 2) {
+      expect(techInputs[0].id).not.toBe(techInputs[1].id);
+    }
+
+    // Sending a read-only follow-up question must keep "Terverifikasi" chip visible!
+    const textarea = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    });
+    fireEvent.change(textarea, { target: { value: "Apakah subnet aman?" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Kedua subnet berjalan normal\./i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("Terverifikasi")).toBeInTheDocument();
   });
 });

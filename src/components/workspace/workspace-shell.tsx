@@ -7,6 +7,7 @@ import { SidebarSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import type { RouterTargetId } from "@/db/schema";
 import { isValidUuid, MAX_CANONICAL_REVISIONS } from "@/lib/agent/schemas";
+import { buildBastReportData } from "@/lib/agent/bast-report";
 import type { PublicRouterInfo } from "@/lib/router/types";
 import { useAgentSessionStream } from "@/hooks/use-agent-session-stream";
 import { Button } from "@/components/ui/button";
@@ -18,6 +19,10 @@ import {
 } from "@/components/workspace/artifact-pane";
 import { PlanDiffPanel } from "@/components/workspace/plan-diff-panel";
 import { ConfigTestPanel } from "@/components/workspace/config-test-panel";
+import {
+  HandoverBastPanel,
+  HandoverBastPrintSheet,
+} from "@/components/workspace/handover-bast-panel";
 import { BootstrapScriptModal } from "@/components/workspace/bootstrap-script-modal";
 import { StatusChip } from "@/components/workspace/status-chip";
 import { ChatFeed } from "@/components/workspace/chat-feed";
@@ -107,6 +112,59 @@ export function WorkspaceShell({
   } = useAgentSessionStream();
 
   const [isResettingSandbox, setIsResettingSandbox] = React.useState(false);
+  const [technicianName, setTechnicianName] = React.useState("");
+  const [bastSelectionOverride, setBastSelectionOverride] = React.useState<{
+    latestId: string | null;
+    selectedId: string | null;
+  }>({ latestId: null, selectedId: null });
+
+  const selectedRouter =
+    routers.find((r) => r.id === selectedRouterId) ?? routers[0] ?? null;
+
+  const bastReports = React.useMemo(
+    () =>
+      stream.completedProposals.map((item, idx) =>
+        buildBastReportData({
+          proposalId: item.proposalId,
+          sequenceNumber: idx + 1,
+          routerLabel: selectedRouter?.label ?? "Router MikroTik",
+          routerOsVersion: selectedRouter?.version,
+          configuredAt: item.appliedAt,
+          status: item.status,
+          plan: item.plan,
+          validation: item.validation,
+          verification: item.verification,
+        })
+      ),
+    [selectedRouter, stream.completedProposals]
+  );
+
+  // Pure derived BAST selection: auto-advances when a new Proposal #2 completes in the same session!
+  const latestBastProposalId =
+    bastReports[bastReports.length - 1]?.proposalId ?? null;
+  const effectiveSelectedBastId =
+    bastSelectionOverride.latestId === latestBastProposalId &&
+    bastSelectionOverride.selectedId
+      ? bastSelectionOverride.selectedId
+      : latestBastProposalId;
+  const activeBastReport =
+    bastReports.find((r) => r.proposalId === effectiveSelectedBastId) ??
+    bastReports[bastReports.length - 1] ??
+    null;
+
+  function selectBastProposal(proposalId: string) {
+    setBastSelectionOverride({
+      latestId: latestBastProposalId,
+      selectedId: proposalId,
+    });
+  }
+
+  const completedBastIds = React.useMemo(
+    () => new Set(stream.completedProposals.map((p) => p.proposalId)),
+    [stream.completedProposals]
+  );
+
+  const hasBastReports = bastReports.length > 0;
 
   const hasConfigTestData = Boolean(
     stream.appliedSteps.length > 0 ||
@@ -117,12 +175,14 @@ export function WorkspaceShell({
       stream.status === "ROLLING_BACK"
   );
 
-  // Pure derived artifact panel state (auto-opens on plan_ready / APPLY / Config Test, closes on reject/reset)
+  // Pure derived artifact panel state (auto-opens on plan_ready / APPLY / Config Test / BAST, closes on reject/reset)
   const artifactContextKey = hasConfigTestData
     ? `config:${stream.sessionId ?? "none"}`
     : stream.activeProposal && stream.activeValidation
       ? `plan:${stream.activeProposal.id}-v${stream.activeProposal.version}`
-      : null;
+      : hasBastReports
+        ? `bast:${stream.sessionId ?? "none"}`
+        : null;
 
   const overrideMatches = artifactOverride.key === artifactContextKey;
   const rightArtifactOpen =
@@ -134,7 +194,11 @@ export function WorkspaceShell({
       ? artifactOverride.tabId
       : hasConfigTestData
         ? "config-test"
-        : "plan-diff";
+        : stream.activeValidation
+          ? "plan-diff"
+          : hasBastReports
+            ? "handover-bast"
+            : "plan-diff";
 
   function setRightArtifactOpen(next: boolean | ((prev: boolean) => boolean)) {
     const resolved = typeof next === "function" ? next(rightArtifactOpen) : next;
@@ -153,9 +217,6 @@ export function WorkspaceShell({
       tabId,
     }));
   }
-
-  const selectedRouter =
-    routers.find((r) => r.id === selectedRouterId) ?? routers[0] ?? null;
 
   const hasConversation = stream.feed.length > 0;
   const activeModelLabel = formatModelName(
@@ -285,6 +346,8 @@ export function WorkspaceShell({
   function handleResetNewSession() {
     resetSession();
     setBrief("");
+    setTechnicianName("");
+    setBastSelectionOverride({ latestId: null, selectedId: null });
     setArtifactOverride({ key: null, open: false });
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -422,7 +485,7 @@ export function WorkspaceShell({
         : 'Tanyakan status router atau tulis perubahan lanjutan... (mis. "Cek daftar perangkat aktif")';
 
   const artifactTabs: ArtifactTabDefinition[] =
-    stream.activeValidation || hasConfigTestData
+    stream.activeValidation || hasConfigTestData || hasBastReports
       ? [
           {
             id: "plan-diff",
@@ -458,15 +521,23 @@ export function WorkspaceShell({
           {
             id: "handover-bast",
             label: "Laporan BAST",
-            disabled: true,
-            content: null,
+            disabled: !hasBastReports,
+            content: (
+              <HandoverBastPanel
+                reports={bastReports}
+                activeReport={activeBastReport}
+                onSelectProposalId={selectBastProposal}
+                technicianName={technicianName}
+                onTechnicianNameChange={setTechnicianName}
+              />
+            ),
           },
         ]
       : [];
 
   return (
     <Tooltip.Provider delayDuration={200}>
-      <div className="flex h-screen flex-col overflow-hidden bg-canvas text-ink">
+      <div className="no-print flex h-screen flex-col overflow-hidden bg-canvas text-ink">
         {/* Top Header Bar (48px exact per FigCraft Frame 2) */}
         <header className="flex h-12 shrink-0 items-center border-b border-rail bg-surface">
           <div
@@ -688,13 +759,20 @@ export function WorkspaceShell({
                         setRightArtifactOpen(true);
                         setActiveArtifactTab("plan-diff");
                       }}
-                      onOpenBastTab={() => {
+                      onOpenBastTab={(proposalId) => {
+                        if (proposalId) {
+                          selectBastProposal(proposalId);
+                        }
                         setRightArtifactOpen(true);
-                        setActiveArtifactTab("config-test");
-                        toast.info(
-                          "Tab Laporan BAST lengkap & Export PDF A4 akan tersedia pada tahap berikutnya."
-                        );
+                        setActiveArtifactTab("handover-bast");
                       }}
+                      openBastProposalId={
+                        rightArtifactOpen &&
+                        activeArtifactTab === "handover-bast"
+                          ? activeBastReport?.proposalId ?? null
+                          : null
+                      }
+                      completedBastIds={completedBastIds}
                     />
 
                     {stream.error && (
@@ -796,6 +874,13 @@ export function WorkspaceShell({
           onOpenChange={setBootstrapOpen}
         />
       </div>
+
+      {activeBastReport && (
+        <HandoverBastPrintSheet
+          report={activeBastReport}
+          technicianName={technicianName}
+        />
+      )}
     </Tooltip.Provider>
   );
 }

@@ -28,6 +28,15 @@ export interface ActiveToolProgress {
   warnings?: string[];
 }
 
+export interface CompletedProposalSnapshot {
+  proposalId: string;
+  status: "DONE" | "DONE_WITH_WARNING";
+  plan: PlanOutput | null;
+  validation: ValidationResult | null;
+  verification: VerificationReport | null;
+  appliedAt: string;
+}
+
 export type FeedEntry =
   | { id: string; kind: "user"; text: string }
   | {
@@ -54,6 +63,7 @@ export type FeedEntry =
   | {
       id: string;
       kind: "apply_result";
+      proposalId?: string;
       status: AgentSessionStatus;
       summaryText: string;
       appliedSteps: ApplyStepProgress[];
@@ -80,6 +90,7 @@ export interface AgentStreamState {
   rollbackSteps: RollbackStepResult[];
   activeVerification: VerificationReport | null;
   activeRollback: RollbackReport | null;
+  completedProposals: CompletedProposalSnapshot[];
   approvalInlineError: string | null;
   feed: FeedEntry[];
   error: { code: string; message: string } | null;
@@ -111,6 +122,7 @@ const INITIAL_STATE: AgentStreamState = {
   rollbackSteps: [],
   activeVerification: null,
   activeRollback: null,
+  completedProposals: [],
   approvalInlineError: null,
   feed: [],
   error: null,
@@ -182,6 +194,8 @@ type SseAction =
       type: "SSE_EVENT";
       event: "session_finished";
       payload: SseEventPayloadMap["session_finished"];
+      receivedAt?: string;
+      fallbackId?: string;
     };
 
 type Action =
@@ -209,11 +223,13 @@ type Action =
   | {
       type: "RETEST_COMPLETED";
       session: SessionView;
+      proposal?: ChangeProposalView | null;
       verification: VerificationReport;
     }
   | {
       type: "MANUAL_ROLLBACK_COMPLETED";
       session: SessionView;
+      proposal?: ChangeProposalView | null;
       rollback: RollbackReport;
       summaryText: string;
     }
@@ -309,7 +325,10 @@ function applyTerminalSessionUpdate(
     status: session.status,
     previousStatusBeforeRequest: null,
     isReadOnlyAnswer:
-      isReadOnlyAnswer && session.status === "DONE" && !session.activeProposal,
+      isReadOnlyAnswer &&
+      session.status === "DONE" &&
+      !session.activeProposal &&
+      state.completedProposals.length === 0,
     isStreaming: false,
     phaseMessage: null,
     modelUsed: session.modelUsed ?? state.modelUsed,
@@ -345,11 +364,16 @@ interface HydratedSessionMessage {
   createdAt: string;
 }
 
+interface HydratedProposalView extends ChangeProposalView {
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 interface HydratedSessionResponse {
   session: SessionView & {
     messages: HydratedSessionMessage[];
   };
-  proposals: ChangeProposalView[];
+  proposals: HydratedProposalView[];
 }
 
 function buildAppliedStepsFromResources(
@@ -455,6 +479,7 @@ function buildHydratedState(
         feed.push({
           id: msg.id,
           kind: "apply_result",
+          proposalId: msg.proposalId ?? undefined,
           status:
             verification.overall === "pass" ? "DONE" : "DONE_WITH_WARNING",
           summaryText: text,
@@ -466,6 +491,7 @@ function buildHydratedState(
         feed.push({
           id: msg.id,
           kind: "apply_result",
+          proposalId: msg.proposalId ?? undefined,
           status: rollback.completed ? "ROLLED_BACK" : "FAILED",
           summaryText: text,
           appliedSteps: [],
@@ -518,10 +544,31 @@ function buildHydratedState(
         )
       : [];
 
+  const completedProposals: CompletedProposalSnapshot[] = proposals
+    .filter(
+      (
+        p
+      ): p is HydratedProposalView & { status: "DONE" | "DONE_WITH_WARNING" } =>
+        p.status === "DONE" || p.status === "DONE_WITH_WARNING"
+    )
+    .map((p) => ({
+      proposalId: p.id,
+      status: p.status,
+      plan: p.plan ?? null,
+      validation: p.validation ?? null,
+      verification: p.verification ?? null,
+      appliedAt:
+        p.verification?.checkedAt ??
+        p.updatedAt ??
+        p.createdAt ??
+        new Date().toISOString(),
+    }));
+
   const isReadOnlyAnswer =
     session.status === "DONE" &&
     !session.activeProposal &&
     !activeVerification &&
+    completedProposals.length === 0 &&
     feed.some((entry) => entry.kind === "answer");
 
   return {
@@ -546,8 +593,20 @@ function buildHydratedState(
     rollbackSteps: activeRollback?.steps ?? [],
     activeVerification,
     activeRollback,
+    completedProposals,
     feed,
   };
+}
+
+function resolveTargetProposalId(
+  state: AgentStreamState,
+  explicitProposalId?: string | null
+): string | undefined {
+  return (
+    explicitProposalId ??
+    state.activeProposal?.id ??
+    state.completedProposals[state.completedProposals.length - 1]?.proposalId
+  );
 }
 
 function reducer(state: AgentStreamState, action: Action): AgentStreamState {
@@ -810,6 +869,32 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         case "session_finished": {
           const { status, session, proposal, verification, rollback, summaryText } =
             action.payload;
+          const resolvedProposalId =
+            proposal?.id ??
+            state.activeProposal?.id ??
+            action.fallbackId ??
+            `bast-${state.completedProposals.length + 1}`;
+          let nextCompleted = state.completedProposals;
+          if (status === "DONE" || status === "DONE_WITH_WARNING") {
+            const snapshot: CompletedProposalSnapshot = {
+              proposalId: resolvedProposalId,
+              status,
+              plan: proposal?.plan ?? state.activePlan,
+              validation: proposal?.validation ?? state.activeValidation,
+              verification: verification ?? null,
+              appliedAt:
+                verification?.checkedAt ?? action.receivedAt ?? "",
+            };
+            const existingIdx = nextCompleted.findIndex(
+              (c) => c.proposalId === snapshot.proposalId
+            );
+            nextCompleted =
+              existingIdx >= 0
+                ? nextCompleted.map((c, idx) =>
+                    idx === existingIdx ? snapshot : c
+                  )
+                : [...nextCompleted, snapshot];
+          }
           return {
             ...state,
             status,
@@ -822,6 +907,7 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
             activeProposal: proposal ?? null,
             activeVerification: verification ?? null,
             activeRollback: rollback ?? null,
+            completedProposals: nextCompleted,
             approvalInlineError: null,
             error: null,
             lastFailedAction: null,
@@ -830,6 +916,7 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
               {
                 id: nextId("apply"),
                 kind: "apply_result",
+                proposalId: resolvedProposalId,
                 status,
                 summaryText,
                 appliedSteps: state.appliedSteps,
@@ -868,7 +955,29 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
           : {}),
       };
 
-    case "RETEST_COMPLETED":
+    case "RETEST_COMPLETED": {
+      const targetProposalId = resolveTargetProposalId(
+        state,
+        action.proposal?.id
+      );
+      const nextStatus: "DONE" | "DONE_WITH_WARNING" =
+        action.proposal?.status === "DONE" ||
+        action.proposal?.status === "DONE_WITH_WARNING"
+          ? action.proposal.status
+          : action.verification.overall === "pass"
+            ? "DONE"
+            : "DONE_WITH_WARNING";
+      const nextCompleted = targetProposalId
+        ? state.completedProposals.map((item) =>
+            item.proposalId === targetProposalId
+              ? {
+                  ...item,
+                  status: nextStatus,
+                  verification: action.verification,
+                }
+              : item
+          )
+        : state.completedProposals;
       return {
         ...state,
         status: action.session.status,
@@ -878,10 +987,16 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         pendingMutationAction: null,
         phaseMessage: null,
         activeVerification: action.verification,
+        completedProposals: nextCompleted,
         error: null,
       };
+    }
 
-    case "MANUAL_ROLLBACK_COMPLETED":
+    case "MANUAL_ROLLBACK_COMPLETED": {
+      const rolledId = resolveTargetProposalId(state, action.proposal?.id);
+      const nextCompleted = rolledId
+        ? state.completedProposals.filter((c) => c.proposalId !== rolledId)
+        : state.completedProposals;
       return {
         ...state,
         status: action.session.status,
@@ -893,6 +1008,7 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
         activeProposal: null,
         activeVerification: null,
         activeRollback: action.rollback,
+        completedProposals: nextCompleted,
         error: null,
         feed: [
           ...state.feed,
@@ -903,6 +1019,7 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
           },
         ],
       };
+    }
 
     case "PROPOSAL_REJECTED":
       return {
@@ -1308,6 +1425,14 @@ export function useAgentSessionStream() {
         const hasReader = await readSseResponse(res, (msg) => {
           if (msg.event === "session_finished") {
             finished = true;
+            dispatch({
+              type: "SSE_EVENT",
+              event: "session_finished",
+              payload: msg.data as SseEventPayloadMap["session_finished"],
+              receivedAt: new Date().toISOString(),
+              fallbackId: nextId("bast"),
+            });
+            return;
           }
           if (msg.event === "error") {
             const errData = msg.data as SseEventPayloadMap["error"];
@@ -1382,11 +1507,13 @@ export function useAgentSessionStream() {
       }
       const payload = (await res.json()) as {
         session: SessionView;
+        proposal?: ChangeProposalView | null;
         verification: VerificationReport;
       };
       dispatch({
         type: "RETEST_COMPLETED",
         session: payload.session,
+        proposal: payload.proposal ?? null,
         verification: payload.verification,
       });
       return true;
@@ -1432,12 +1559,14 @@ export function useAgentSessionStream() {
       }
       const payload = (await res.json()) as {
         session: SessionView;
+        proposal?: ChangeProposalView | null;
         rollback: RollbackReport;
         summaryText: string;
       };
       dispatch({
         type: "MANUAL_ROLLBACK_COMPLETED",
         session: payload.session,
+        proposal: payload.proposal ?? null,
         rollback: payload.rollback,
         summaryText: payload.summaryText,
       });

@@ -32,7 +32,9 @@ export interface ChatFeedProps {
   }) => void;
   onRejectPlan?: () => void;
   onOpenArtifactPane?: () => void;
-  onOpenBastTab?: () => void;
+  onOpenBastTab?: (proposalId?: string) => void;
+  openBastProposalId?: string | null;
+  completedBastIds?: ReadonlySet<string>;
 }
 
 function FindingRow({ finding }: { finding: AnswerFinding }) {
@@ -91,6 +93,8 @@ export function ChatFeed({
   onRejectPlan,
   onOpenArtifactPane,
   onOpenBastTab,
+  openBastProposalId = null,
+  completedBastIds,
 }: ChatFeedProps) {
   let lastClarifyIndex = -1;
   let lastPlanIndex = -1;
@@ -290,16 +294,20 @@ export function ChatFeed({
         }
 
         if (entry.kind === "apply_result") {
-          const { status, summaryText, verification, rollback } = entry;
+          const { status, summaryText, verification, rollback, proposalId } =
+            entry;
           const isSuccess =
             status === "DONE" || status === "DONE_WITH_WARNING";
           const isRolledBack = status === "ROLLED_BACK";
           const isFailed = status === "FAILED";
+          const isCompletedInStore = completedBastIds && proposalId
+            ? completedBastIds.has(proposalId)
+            : sessionStatus !== "ROLLED_BACK" && sessionStatus !== "FAILED";
           const showBastCard =
-            isSuccess &&
-            sessionStatus !== "ROLLED_BACK" &&
-            sessionStatus !== "FAILED" &&
-            Boolean(onOpenBastTab);
+            isSuccess && isCompletedInStore && Boolean(onOpenBastTab);
+          const isThisBastOpen =
+            Boolean(openBastProposalId) &&
+            (!proposalId || proposalId === openBastProposalId);
 
           return (
             <div
@@ -357,10 +365,16 @@ export function ChatFeed({
                   </span>
                   <button
                     type="button"
-                    onClick={onOpenBastTab}
-                    className="inline-flex min-h-11 cursor-pointer items-center rounded-[8px] border border-hairline bg-subtle px-4 text-xs font-semibold text-ink transition-colors motion-reduce:transition-none hover:bg-canvas focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
+                    aria-pressed={isThisBastOpen}
+                    onClick={() => onOpenBastTab(proposalId)}
+                    className={cn(
+                      "inline-flex min-h-11 cursor-pointer items-center rounded-[8px] border border-hairline px-4 text-xs font-semibold transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50",
+                      isThisBastOpen
+                        ? "bg-canvas text-muted-ink hover:text-ink"
+                        : "bg-subtle text-ink hover:bg-canvas"
+                    )}
                   >
-                    Lihat
+                    {isThisBastOpen ? "Sedang dibuka" : "Lihat"}
                   </button>
                 </div>
               )}

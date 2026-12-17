@@ -260,3 +260,54 @@
     transform: none;
   }
 }
+
+/* === Formal A4 Berita Acara Print Stylesheet (docs/05-ui-design-system.md §8) === */
+
+@page {
+  size: A4 portrait;
+  margin: 14mm;
+}
+
+@media screen {
+  .print-only-bast {
+    display: none !important;
+  }
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0d0d0d !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .no-print,
+  [data-sonner-toaster],
+  [data-radix-portal] {
+    display: none !important;
+  }
+
+  .print-only-bast {
+    display: block !important;
+    width: 100% !important;
+  }
+
+  .bast-print-th {
+    background-color: #ff1e01 !important;
+    color: #ffffff !important;
+  }
+
+  table,
+  tr,
+  .bast-section {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

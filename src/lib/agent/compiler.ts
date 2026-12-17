@@ -4,15 +4,14 @@ import type {
   RouterProfile,
 } from "@/lib/router/types";
 import { sanitizeRouterErrorForUser } from "./error-sanitizer";
-import type {
-  AppliedResourceRecord,
-  ApplyStepProgress,
-  IntentStep,
-  PlanOutput,
-  ValidationResult,
+import {
+  DEFAULT_MGMT_PORTS,
+  type AppliedResourceRecord,
+  type ApplyStepProgress,
+  type IntentStep,
+  type PlanOutput,
+  type ValidationResult,
 } from "./schemas";
-
-const DEFAULT_MGMT_PORTS = [8291, 443, 80, 22, 8728, 8729];
 
 export const APPLY_ORDER_BY_INTENT: Record<IntentStep["intent"], number> = {
   create_bridge: 1,

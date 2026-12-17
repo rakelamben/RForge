@@ -18,6 +18,8 @@ import type {
 
 // === 1. Structured Agent Output Contracts (Zod v4) ===
 
+export const DEFAULT_MGMT_PORTS = [8291, 443, 80, 22, 8728, 8729] as const;
+
 export const AnswerFindingSchema = z.object({
   severity: z.enum(["info", "warning", "critical"]),
   title: z.string().min(1),
