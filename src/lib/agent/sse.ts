@@ -67,6 +67,28 @@ export async function parseJsonRequestBody(
   }
 }
 
+export async function parseOptionalJsonRequestBody(
+  request: Request
+): Promise<
+  { data: unknown | undefined; errorResponse: null } | { data: null; errorResponse: NextResponse }
+> {
+  const raw = await request.text().catch(() => "");
+  if (!raw.trim()) {
+    return { data: undefined, errorResponse: null };
+  }
+  try {
+    return { data: JSON.parse(raw), errorResponse: null };
+  } catch {
+    return {
+      data: null,
+      errorResponse: NextResponse.json(
+        { error: "Body request harus berupa JSON valid." },
+        { status: 400 }
+      ),
+    };
+  }
+}
+
 export interface ParsedSseMessage {
   event: SseEventName;
   data: unknown;

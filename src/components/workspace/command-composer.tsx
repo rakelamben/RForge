@@ -28,6 +28,7 @@ export interface CommandComposerProps {
   onRefreshRouters: () => void;
   onOpenBootstrap: () => void;
   onResetSandbox: () => void;
+  isResettingSandbox?: boolean;
   brief: string;
   onBriefChange: (value: string) => void;
   onSubmit: (e?: React.FormEvent) => void;
@@ -52,6 +53,7 @@ export function CommandComposer({
   onRefreshRouters,
   onOpenBootstrap,
   onResetSandbox,
+  isResettingSandbox = false,
   brief,
   onBriefChange,
   onSubmit,
@@ -252,15 +254,18 @@ export function CommandComposer({
           <button
             type="button"
             onClick={onResetSandbox}
-            disabled={isStreaming}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-xs font-medium text-muted-ink transition-colors hover:text-ink disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
+            disabled={isStreaming || isResettingSandbox}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm text-xs font-medium text-muted-ink transition-colors motion-reduce:transition-none hover:text-ink disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
           >
             <ArrowCounterClockwise
               weight="bold"
-              className="h-3.5 w-3.5"
+              className={cn(
+                "h-3.5 w-3.5",
+                isResettingSandbox && "animate-spin motion-reduce:animate-none"
+              )}
               aria-hidden="true"
             />
-            <span>Reset Sandbox</span>
+            <span>{isResettingSandbox ? "Mereset..." : "Reset Sandbox"}</span>
           </button>
         </div>
       </div>

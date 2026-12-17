@@ -9,6 +9,7 @@ import {
   type SessionMessageRole,
 } from "@/db/schema";
 import type {
+  AllowedWriteMenu,
   PingCheckResult,
   SanitizedIpDhcp,
   SanitizedSecurityQos,
@@ -393,6 +394,73 @@ export interface ValidationResult {
   stepPreviews: ValidatedStepPreview[];
 }
 
+export type AppliedResourceRecord =
+  | {
+      kind: "created";
+      stepId: string;
+      menu: AllowedWriteMenu;
+      routerId: string;
+      rollbackRank: number;
+      label: string;
+    }
+  | {
+      kind: "modified";
+      stepId: string;
+      menu: AllowedWriteMenu;
+      routerId?: string;
+      previousState: Record<string, string>;
+      rollbackRank: number;
+      label: string;
+    };
+
+export interface ApplyStepProgress {
+  stepId: string;
+  index: number;
+  total: number;
+  status: "applied" | "skipped" | "failed";
+  label: string;
+  detail: string;
+}
+
+export interface VerificationCheckItem {
+  id: "readback" | "dhcp" | "dns" | "ping";
+  title: string;
+  detail: string;
+  status: "pass" | "warning" | "fail" | "skipped";
+  durationMs: number;
+  severity: "hard" | "external";
+}
+
+export interface ActiveSettingSummaryItem {
+  label: string;
+  value: string;
+}
+
+export interface VerificationReport {
+  passedCount: number;
+  totalCount: number;
+  overall: "pass" | "warning" | "hard_fail";
+  checks: VerificationCheckItem[];
+  appliedCount: number;
+  skippedCount: number;
+  activeSettingsSummary: ActiveSettingSummaryItem[];
+  checkedAt: string;
+}
+
+export interface RollbackStepResult {
+  label: string;
+  status: "ok" | "error";
+  detail?: string;
+}
+
+export interface RollbackReport {
+  triggeredBy: "auto" | "manual" | "demo_simulation";
+  reason: string;
+  completed: boolean;
+  steps: RollbackStepResult[];
+  rolledBackAt: string;
+}
+
 export interface ChangeProposalView {
   id: string;
   routerTarget: RouterTargetId;
@@ -405,6 +473,8 @@ export interface ChangeProposalView {
   expiresAt?: string | null;
   plan?: PlanOutput | null;
   validation?: ValidationResult | null;
+  appliedResources?: AppliedResourceRecord[];
+  verification?: VerificationReport | null;
 }
 
 export interface SessionMessageView {
@@ -432,8 +502,25 @@ export interface SessionView {
   clarifyQa?: ClarifyQaEntry[];
   plan?: PlanOutput | null;
   validation?: ValidationResult | null;
+  appliedResources?: AppliedResourceRecord[];
+  verification?: VerificationReport | null;
   messages?: SessionMessageView[];
 }
+
+export const ApproveSessionRequestSchema = z.object({
+  secondConfirm: z.boolean().default(false),
+  simulateFailureLastStep: z.boolean().default(false),
+  expectedVersion: z.number().int().positive().optional(),
+  idempotencyKey: z.string().trim().max(120).optional(),
+});
+
+export const ProposalTargetRequestSchema = z.object({
+  proposalId: z.string().uuid().optional(),
+});
+
+export const ResetSandboxRequestSchema = z.object({
+  routerTarget: z.enum(ROUTER_TARGET_IDS),
+});
 
 export type SseEventName =
   | "session_created"
@@ -445,6 +532,10 @@ export type SseEventName =
   | "answer_ready"
   | "clarify_needed"
   | "plan_ready"
+  | "step_applied"
+  | "rollback_started"
+  | "rollback_step"
+  | "session_finished"
   | "error";
 
 export type SseEventPayloadMap = {
@@ -487,6 +578,20 @@ export type SseEventPayloadMap = {
     routerFindings: string[];
     highRiskSummary?: string;
     isRevision?: boolean;
+  };
+  step_applied: ApplyStepProgress;
+  rollback_started: {
+    triggeredBy: "auto" | "manual" | "demo_simulation";
+    reason: string;
+  };
+  rollback_step: RollbackStepResult;
+  session_finished: {
+    status: AgentSessionStatus;
+    session: SessionView;
+    proposal?: ChangeProposalView | null;
+    verification?: VerificationReport | null;
+    rollback?: RollbackReport | null;
+    summaryText: string;
   };
   error: {
     code: string;

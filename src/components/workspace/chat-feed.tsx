@@ -1,7 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { Info, ShieldWarning, Warning } from "@phosphor-icons/react";
+import {
+  CheckCircle,
+  Info,
+  ShieldWarning,
+  Warning,
+} from "@phosphor-icons/react";
+import type { AgentSessionStatus } from "@/db/schema";
 import type { FeedEntry } from "@/hooks/use-agent-session-stream";
 import {
   MAX_CANONICAL_REVISIONS,
@@ -13,9 +19,11 @@ import { cn } from "@/lib/utils";
 
 export interface ChatFeedProps {
   entries: FeedEntry[];
+  sessionStatus?: AgentSessionStatus | null;
   isAwaitingClarify?: boolean;
   isAwaitingApproval?: boolean;
   isStreaming?: boolean;
+  approvalInlineError?: string | null;
   onQuickAnswer?: (answerText: string) => void;
   onCancelClarify?: () => void;
   onApprovePlan?: (options: {
@@ -24,6 +32,7 @@ export interface ChatFeedProps {
   }) => void;
   onRejectPlan?: () => void;
   onOpenArtifactPane?: () => void;
+  onOpenBastTab?: () => void;
 }
 
 function FindingRow({ finding }: { finding: AnswerFinding }) {
@@ -71,14 +80,17 @@ function FindingRow({ finding }: { finding: AnswerFinding }) {
  */
 export function ChatFeed({
   entries,
+  sessionStatus = null,
   isAwaitingClarify = false,
   isAwaitingApproval = false,
   isStreaming = false,
+  approvalInlineError = null,
   onQuickAnswer,
   onCancelClarify,
   onApprovePlan,
   onRejectPlan,
   onOpenArtifactPane,
+  onOpenBastTab,
 }: ChatFeedProps) {
   let lastClarifyIndex = -1;
   let lastPlanIndex = -1;
@@ -268,9 +280,89 @@ export function ChatFeed({
                   requiresSecondConfirm={validation.requiresSecondConfirm}
                   highRiskStepCount={validation.highRiskStepCount}
                   isBusy={isStreaming}
+                  inlineError={approvalInlineError}
                   onApprove={onApprovePlan}
                   onReject={onRejectPlan}
                 />
+              )}
+            </div>
+          );
+        }
+
+        if (entry.kind === "apply_result") {
+          const { status, summaryText, verification, rollback } = entry;
+          const isSuccess =
+            status === "DONE" || status === "DONE_WITH_WARNING";
+          const isRolledBack = status === "ROLLED_BACK";
+          const isFailed = status === "FAILED";
+          const showBastCard =
+            isSuccess &&
+            sessionStatus !== "ROLLED_BACK" &&
+            sessionStatus !== "FAILED" &&
+            Boolean(onOpenBastTab);
+
+          return (
+            <div
+              key={entry.id}
+              className="space-y-3.5 text-sm leading-relaxed text-ink"
+            >
+              {/* 1-line status summary matching Frame 4 */}
+              <div className="inline-flex items-center gap-2 font-mono text-xs text-muted-ink">
+                {isRolledBack || isFailed ? (
+                  <>
+                    <ShieldWarning
+                      weight="bold"
+                      className="h-3.5 w-3.5 shrink-0 text-status-risk"
+                      aria-hidden="true"
+                    />
+                    <span className="sr-only">
+                      {isFailed ? "Gagal" : "Di-rollback"}
+                    </span>
+                  </>
+                ) : status === "DONE_WITH_WARNING" ? (
+                  <>
+                    <Warning
+                      weight="bold"
+                      className="h-3.5 w-3.5 shrink-0 text-status-warn"
+                      aria-hidden="true"
+                    />
+                    <span className="sr-only">Peringatan</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle
+                      weight="bold"
+                      className="h-3.5 w-3.5 shrink-0 text-status-pass"
+                      aria-hidden="true"
+                    />
+                    <span className="sr-only">Berhasil</span>
+                  </>
+                )}
+                <span>
+                  {isFailed
+                    ? `Eksekusi gagal · ${rollback?.steps.length ?? 0} langkah pemulihan tercatat`
+                    : isRolledBack
+                      ? `Auto-Rollback selesai · ${rollback?.steps.length ?? 0} langkah pemulihan`
+                      : `Menerapkan pengaturan & uji koneksi · ${verification?.appliedCount ?? 0} pengaturan · ${verification?.passedCount ?? 0}/${verification?.totalCount ?? 4} uji berhasil`}
+                </span>
+              </div>
+
+              <p className="whitespace-pre-wrap text-ink">{summaryText}</p>
+
+              {/* Clean 1-line Handover BAST shortcut card per Frame 4 & docs/05 §5.3 #7 (zero secondary jargon) */}
+              {showBastCard && onOpenBastTab && (
+                <div className="flex items-center justify-between gap-4 rounded-[12px] border border-hairline bg-surface px-4 py-2.5 shadow-[0_1px_2px_rgba(13,13,13,0.03)]">
+                  <span className="text-sm font-semibold text-ink">
+                    Laporan Konfigurasi (BAST)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenBastTab}
+                    className="inline-flex min-h-11 cursor-pointer items-center rounded-[8px] border border-hairline bg-subtle px-4 text-xs font-semibold text-ink transition-colors motion-reduce:transition-none hover:bg-canvas focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forge-primary/50"
+                  >
+                    Lihat
+                  </button>
+                </div>
               )}
             </div>
           );

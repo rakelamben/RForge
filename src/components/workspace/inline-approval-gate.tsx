@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CircleNotch } from "@phosphor-icons/react";
+import { CircleNotch, ShieldWarning } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 
 export interface InlineApprovalGateProps {
@@ -9,6 +9,7 @@ export interface InlineApprovalGateProps {
   requiresSecondConfirm: boolean;
   highRiskStepCount: number;
   isBusy?: boolean;
+  inlineError?: string | null;
   onApprove: (options: {
     secondConfirm: boolean;
     simulateFailureLastStep: boolean;
@@ -28,6 +29,7 @@ export function InlineApprovalGate({
   requiresSecondConfirm,
   highRiskStepCount,
   isBusy = false,
+  inlineError = null,
   onApprove,
   onReject,
 }: InlineApprovalGateProps) {
@@ -76,6 +78,20 @@ export function InlineApprovalGate({
           Auto-Rollback
         </span>
       </label>
+
+      {inlineError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border-l-4 border-forge-primary-depth bg-status-risk-bg px-3 py-2.5 text-xs text-status-risk"
+        >
+          <ShieldWarning
+            weight="bold"
+            className="mt-0.5 h-4 w-4 shrink-0"
+            aria-hidden="true"
+          />
+          <span className="leading-relaxed text-ink">{inlineError}</span>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <Button

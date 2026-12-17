@@ -129,6 +129,8 @@ export function toProposalView(
     expiresAt: proposal.expiresAt ? proposal.expiresAt.toISOString() : null,
     plan: proposal.plan,
     validation: proposal.validation,
+    appliedResources: proposal.appliedResources,
+    verification: proposal.verification,
   };
 }
 
@@ -159,6 +161,9 @@ export function toSessionView(
       activeProposal?.clarifyQa?.history ?? record.clarifyQa?.history,
     plan: activeProposal?.plan ?? record.plan,
     validation: activeProposal?.validation ?? record.validation,
+    appliedResources:
+      activeProposal?.appliedResources ?? record.appliedResources,
+    verification: activeProposal?.verification ?? record.verification,
   };
 }
 

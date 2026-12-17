@@ -46,6 +46,11 @@ const STATUS_META: Partial<
     tone: "neutral",
     pulse: true,
   },
+  ROLLING_BACK: {
+    label: "Membatalkan config...",
+    tone: "risk",
+    pulse: true,
+  },
   DONE: {
     label: "Terverifikasi",
     tone: "pass",

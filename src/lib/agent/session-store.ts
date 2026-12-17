@@ -18,11 +18,13 @@ import {
 import { ACTIVE_PROPOSAL_STATUSES } from "./facts-fingerprint";
 import type {
   AnswerOutput,
+  AppliedResourceRecord,
   ClarifyOutput,
   ClarifyQaEntry,
   PlanOutput,
   RouterFacts,
   ValidationResult,
+  VerificationReport,
 } from "./schemas";
 
 export interface StoredClarifyState {
@@ -42,6 +44,8 @@ export interface StoredSessionRecord {
   agentAnswer: string | null;
   plan: PlanOutput | null;
   validation: ValidationResult | null;
+  appliedResources: AppliedResourceRecord[];
+  verification: VerificationReport | null;
   revisionCount: number;
   activeProposalId: string | null;
   activeRunId: string | null;
@@ -65,8 +69,8 @@ export interface StoredProposalRecord {
   expiresAt: Date | null;
   plan: PlanOutput | null;
   validation: ValidationResult | null;
-  appliedResources: unknown[];
-  verification: unknown;
+  appliedResources: AppliedResourceRecord[];
+  verification: VerificationReport | null;
   revisionCount: number;
   applyIdempotencyKey: string | null;
   createdAt: Date;
@@ -109,6 +113,8 @@ export type SessionUpdatePatch = Partial<{
   agentAnswer: string | null;
   plan: PlanOutput | null;
   validation: ValidationResult | null;
+  appliedResources: AppliedResourceRecord[];
+  verification: VerificationReport | null;
   revisionCount: number;
   activeProposalId: string | null;
 }>;
@@ -124,8 +130,8 @@ export type ProposalUpdatePatch = Partial<{
   expiresAt: Date | null;
   plan: PlanOutput | null;
   validation: ValidationResult | null;
-  appliedResources: unknown[];
-  verification: unknown;
+  appliedResources: AppliedResourceRecord[];
+  verification: VerificationReport | null;
   revisionCount: number;
   applyIdempotencyKey: string | null;
 }>;
@@ -167,6 +173,10 @@ export interface SessionStore {
     validation?: ValidationResult | null;
   }): Promise<StoredProposalRecord>;
   getProposalById(proposalId: string): Promise<StoredProposalRecord | null>;
+  findProposalByIdempotencyKey(
+    sessionId: string,
+    idempotencyKey: string
+  ): Promise<StoredProposalRecord | null>;
   getActiveProposalForSession(
     sessionId: string
   ): Promise<StoredProposalRecord | null>;
@@ -175,6 +185,14 @@ export interface SessionStore {
     proposalId: string,
     patch: ProposalUpdatePatch
   ): Promise<StoredProposalRecord>;
+  compareAndSwapProposalForApply(params: {
+    proposalId: string;
+    expectedVersion?: number;
+    idempotencyKey?: string | null;
+  }): Promise<
+    | { ok: true; proposal: StoredProposalRecord }
+    | { ok: false; reason: "status_changed" | "version_mismatch" | "duplicate_key" }
+  >;
 
   appendMessage(input: {
     sessionId: string;
@@ -225,6 +243,10 @@ function mapSessionRow(
     agentAnswer: row.agentAnswer,
     plan: (row.plan as PlanOutput | null) ?? null,
     validation: (row.validation as ValidationResult | null) ?? null,
+    appliedResources: Array.isArray(row.appliedResources)
+      ? (row.appliedResources as AppliedResourceRecord[])
+      : [],
+    verification: (row.verification as VerificationReport | null) ?? null,
     revisionCount: row.revisionCount,
     activeProposalId: row.activeProposalId ?? null,
     activeRunId: row.activeRunId ?? null,
@@ -253,9 +275,9 @@ function mapProposalRow(
     plan: (row.plan as PlanOutput | null) ?? null,
     validation: (row.validation as ValidationResult | null) ?? null,
     appliedResources: Array.isArray(row.appliedResources)
-      ? (row.appliedResources as unknown[])
+      ? (row.appliedResources as AppliedResourceRecord[])
       : [],
-    verification: row.verification ?? null,
+    verification: (row.verification as VerificationReport | null) ?? null,
     revisionCount: row.revisionCount,
     applyIdempotencyKey: row.applyIdempotencyKey ?? null,
     createdAt: row.createdAt,
@@ -441,6 +463,23 @@ export class DrizzleSessionStore implements SessionStore {
     return row ? mapProposalRow(row) : null;
   }
 
+  async findProposalByIdempotencyKey(
+    sessionId: string,
+    idempotencyKey: string
+  ): Promise<StoredProposalRecord | null> {
+    const [row] = await db
+      .select()
+      .from(changeProposals)
+      .where(
+        and(
+          eq(changeProposals.sessionId, sessionId),
+          eq(changeProposals.applyIdempotencyKey, idempotencyKey)
+        )
+      )
+      .limit(1);
+    return row ? mapProposalRow(row) : null;
+  }
+
   async getActiveProposalForSession(
     sessionId: string
   ): Promise<StoredProposalRecord | null> {
@@ -505,6 +544,54 @@ export class DrizzleSessionStore implements SessionStore {
     }
 
     return mapProposalRow(row);
+  }
+
+  async compareAndSwapProposalForApply(params: {
+    proposalId: string;
+    expectedVersion?: number;
+    idempotencyKey?: string | null;
+  }): Promise<
+    | { ok: true; proposal: StoredProposalRecord }
+    | { ok: false; reason: "status_changed" | "version_mismatch" | "duplicate_key" }
+  > {
+    const conditions = [
+      eq(changeProposals.id, params.proposalId),
+      eq(changeProposals.status, "AWAIT_APPROVAL"),
+    ];
+    if (params.expectedVersion !== undefined) {
+      conditions.push(eq(changeProposals.version, params.expectedVersion));
+    }
+
+    const rows = await db
+      .update(changeProposals)
+      .set({
+        status: "APPLYING",
+        applyIdempotencyKey: params.idempotencyKey ?? null,
+        updatedAt: new Date(),
+      })
+      .where(and(...conditions))
+      .returning();
+
+    if (rows.length > 0) {
+      return { ok: true, proposal: mapProposalRow(rows[0]) };
+    }
+
+    const current = await this.getProposalById(params.proposalId);
+    if (
+      current &&
+      params.idempotencyKey &&
+      current.applyIdempotencyKey === params.idempotencyKey
+    ) {
+      return { ok: false, reason: "duplicate_key" };
+    }
+    if (
+      current &&
+      params.expectedVersion !== undefined &&
+      current.version !== params.expectedVersion
+    ) {
+      return { ok: false, reason: "version_mismatch" };
+    }
+    return { ok: false, reason: "status_changed" };
   }
 
   async appendMessage(input: {
@@ -606,6 +693,8 @@ export class InMemorySessionStore implements SessionStore {
       agentAnswer: null,
       plan: null,
       validation: null,
+      appliedResources: [],
+      verification: null,
       revisionCount: 0,
       activeProposalId: null,
       activeRunId: null,
@@ -743,6 +832,18 @@ export class InMemorySessionStore implements SessionStore {
     return this.proposals.get(proposalId) ?? null;
   }
 
+  async findProposalByIdempotencyKey(
+    sessionId: string,
+    idempotencyKey: string
+  ): Promise<StoredProposalRecord | null> {
+    for (const p of this.proposals.values()) {
+      if (p.sessionId === sessionId && p.applyIdempotencyKey === idempotencyKey) {
+        return p;
+      }
+    }
+    return null;
+  }
+
   async getActiveProposalForSession(
     sessionId: string
   ): Promise<StoredProposalRecord | null> {
@@ -795,6 +896,41 @@ export class InMemorySessionStore implements SessionStore {
     }
 
     return updated;
+  }
+
+  async compareAndSwapProposalForApply(params: {
+    proposalId: string;
+    expectedVersion?: number;
+    idempotencyKey?: string | null;
+  }): Promise<
+    | { ok: true; proposal: StoredProposalRecord }
+    | { ok: false; reason: "status_changed" | "version_mismatch" | "duplicate_key" }
+  > {
+    const current = this.proposals.get(params.proposalId);
+    if (!current) return { ok: false, reason: "status_changed" };
+    if (
+      params.idempotencyKey &&
+      current.applyIdempotencyKey === params.idempotencyKey
+    ) {
+      return { ok: false, reason: "duplicate_key" };
+    }
+    if (
+      params.expectedVersion !== undefined &&
+      current.version !== params.expectedVersion
+    ) {
+      return { ok: false, reason: "version_mismatch" };
+    }
+    if (current.status !== "AWAIT_APPROVAL") {
+      return { ok: false, reason: "status_changed" };
+    }
+    const updated: StoredProposalRecord = {
+      ...current,
+      status: "APPLYING",
+      applyIdempotencyKey: params.idempotencyKey ?? null,
+      updatedAt: new Date(),
+    };
+    this.proposals.set(params.proposalId, updated);
+    return { ok: true, proposal: updated };
   }
 
   async appendMessage(input: {

@@ -47,6 +47,7 @@ const MOCK_ROUTERS: PublicRouterInfo[] = [
 describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    window.history.replaceState(null, "", "/workspace");
   });
 
   it("renders Frame 2 Empty State cleanly without backend jargon and meets CTA touch target", () => {
@@ -733,5 +734,490 @@ describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
     expect(
       screen.queryByLabelText(/Panel artifact konfigurasi/i)
     ).not.toBeInTheDocument();
+  });
+
+  it("renders Frame 4 Config Test cleanly without internal jargon, displays Terverifikasi chip & 1-line BAST card, and runs Uji Ulang / Rollback", async () => {
+    const encoder = new TextEncoder();
+    const planStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: session_created\ndata: ${JSON.stringify({
+              sessionId: "s-apply-1",
+              status: "CREATED",
+              title: "Setup kos 12 kamar",
+            })}\n\n`
+          )
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: plan_ready\ndata: ${JSON.stringify({
+              session: {
+                id: "s-apply-1",
+                title: "Setup kos 12 kamar",
+                routerTarget: "chr-local",
+                status: "AWAIT_APPROVAL",
+                brief: "Setup kos 12 kamar",
+                revisionCount: 0,
+              },
+              proposal: {
+                id: "p-apply-1",
+                routerTarget: "chr-local",
+                status: "AWAIT_APPROVAL",
+                version: 1,
+                goal: "Setup kos 12 kamar",
+                clarifyRounds: 0,
+                revisionCount: 0,
+              },
+              plan: {
+                type: "plan",
+                summary: "Rencana kos siap diterapkan.",
+                assumptions: [],
+                unsupportedNotes: [],
+                steps: [],
+              },
+              validation: {
+                valid: true,
+                errors: [],
+                warnings: [],
+                highestRisk: "normal",
+                requiresSecondConfirm: false,
+                highRiskStepCount: 0,
+                activeStepCount: 2,
+                skippedStepCount: 1,
+                stepPreviews: [],
+              },
+              routerFindings: [],
+              isRevision: false,
+            })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+
+    const verificationPayload = {
+      passedCount: 4,
+      totalCount: 4,
+      overall: "pass",
+      appliedCount: 2,
+      skippedCount: 1,
+      checkedAt: "2026-12-17T02:00:00Z",
+      checks: [
+        {
+          id: "readback",
+          title: "Pengaturan tersimpan di router",
+          detail: "Semua 2 perubahan ditemukan aktif.",
+          status: "pass",
+          durationMs: 42,
+          severity: "hard",
+        },
+        {
+          id: "dhcp",
+          title: "Pembagian IP otomatis (DHCP)",
+          detail: "Server DHCP aktif berjalan.",
+          status: "pass",
+          durationMs: 31,
+          severity: "hard",
+        },
+        {
+          id: "dns",
+          title: "Layanan DNS internet",
+          detail: "DNS 1.1.1.1 aktif.",
+          status: "pass",
+          durationMs: 28,
+          severity: "external",
+        },
+        {
+          id: "ping",
+          title: "Tes koneksi internet (Ping)",
+          detail: "Ping ke 8.8.8.8 berhasil 3/3 paket (rata-rata 14ms).",
+          status: "pass",
+          durationMs: 120,
+          severity: "external",
+        },
+      ],
+      activeSettingsSummary: [
+        { label: "Bridge jaringan (br-penghuni)", value: "br-penghuni (ether3)" },
+      ],
+    };
+
+    const approveStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: step_applied\ndata: ${JSON.stringify({
+              stepId: "s1",
+              index: 1,
+              total: 2,
+              status: "applied",
+              label: "Buat bridge br-penghuni",
+              detail: "Berhasil diterapkan ke router.",
+            })}\n\n`
+          )
+        );
+        controller.enqueue(
+          encoder.encode(
+            `event: session_finished\ndata: ${JSON.stringify({
+              status: "DONE",
+              session: {
+                id: "s-apply-1",
+                title: "Setup kos 12 kamar",
+                routerTarget: "chr-local",
+                status: "DONE",
+                brief: "Setup kos 12 kamar",
+                revisionCount: 0,
+              },
+              proposal: {
+                id: "p-apply-1",
+                routerTarget: "chr-local",
+                status: "DONE",
+                version: 1,
+                goal: "Setup kos 12 kamar",
+                clarifyRounds: 0,
+                revisionCount: 0,
+              },
+              verification: verificationPayload,
+              rollback: null,
+              summaryText:
+                "Pengaturan sudah aktif dan lulus seluruh pengujian koneksi (4 dari 4 berhasil).",
+            })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(planStream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(approveStream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            session: {
+              id: "s-apply-1",
+              title: "Setup kos 12 kamar",
+              routerTarget: "chr-local",
+              status: "DONE",
+              brief: "Setup kos 12 kamar",
+              revisionCount: 0,
+            },
+            verification: verificationPayload,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    const textarea = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    });
+    fireEvent.change(textarea, { target: { value: "Setup kos 12 kamar" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Approve & Apply/i })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve & Apply/i }));
+
+    // Frame 4 verified: Terverifikasi chip, Config Test tab active, plain Indonesian, zero jargon
+    await waitFor(() => {
+      expect(screen.getByText("Terverifikasi")).toBeInTheDocument();
+    });
+    expect(
+      screen.getAllByText(/4 dari 4 pengujian berhasil/i).length
+    ).toBeGreaterThan(0);
+    expect(screen.getByText("Laporan Konfigurasi (BAST)")).toBeInTheDocument();
+    expect(screen.queryByText(/UAT PASS/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Rank 100/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Buka BAST/i })).not.toBeInTheDocument();
+
+    // Uji Ulang calls POST /api/sessions/s-apply-1/retest
+    const retestButtons = screen.getAllByRole("button", { name: /Uji Ulang/i });
+    fireEvent.click(retestButtons[0]);
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenNthCalledWith(
+        3,
+        "/api/sessions/s-apply-1/retest",
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+  });
+
+  it("keeps Plan & Diff open and renders inline error above Approve on 409 ROUTER_LOCKED", async () => {
+    const encoder = new TextEncoder();
+    const planStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            `event: session_created\ndata: ${JSON.stringify({
+              sessionId: "11111111-1111-4111-8111-111111111112",
+              status: "CREATED",
+              title: "Setup kos",
+            })}\n\n` +
+              `event: plan_ready\ndata: ${JSON.stringify({
+                session: {
+                  id: "11111111-1111-4111-8111-111111111112",
+                  title: "Setup kos",
+                  routerTarget: "chr-local",
+                  status: "AWAIT_APPROVAL",
+                  brief: "Setup kos",
+                  revisionCount: 0,
+                },
+                proposal: {
+                  id: "p-lock-1",
+                  routerTarget: "chr-local",
+                  status: "AWAIT_APPROVAL",
+                  version: 1,
+                  goal: "Setup kos",
+                  clarifyRounds: 0,
+                  revisionCount: 0,
+                },
+                plan: {
+                  type: "plan",
+                  summary: "Rencana siap diterapkan.",
+                  assumptions: [],
+                  unsupportedNotes: [],
+                  steps: [],
+                },
+                validation: {
+                  valid: true,
+                  errors: [],
+                  warnings: [],
+                  highestRisk: "normal",
+                  requiresSecondConfirm: false,
+                  highRiskStepCount: 0,
+                  activeStepCount: 1,
+                  skippedStepCount: 0,
+                  stepPreviews: [
+                    {
+                      stepId: "s1",
+                      humanSummary: "Buat bridge br-penghuni pada ether3",
+                      actionKind: "add",
+                      risk: "normal",
+                      willSkip: false,
+                      routerOsMenu: "/interface/bridge",
+                      routerOsSubtext: "/interface/bridge · br-penghuni",
+                      restCalls: [],
+                      rollbackNote: "Hapus bridge",
+                    },
+                  ],
+                },
+                routerFindings: [],
+                isRevision: false,
+              })}\n\n`
+          )
+        );
+        controller.close();
+      },
+    });
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(planStream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: "ROUTER_LOCKED",
+            error: "Router sedang diproses sesi lain. Coba lagi dalam beberapa saat.",
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    const textarea = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    });
+    fireEvent.change(textarea, { target: { value: "Setup kos" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Kirim$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Approve & Apply/i })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve & Apply/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Router sedang diproses sesi lain/i)
+      ).toBeInTheDocument();
+    });
+    // Plan & Diff stays open and visible (not stuck on empty Config Test)
+    expect(
+      screen.getAllByText(/Buat bridge br-penghuni pada ether3/i).length
+    ).toBeGreaterThan(0);
+  });
+
+  it("hydrates persisted session from ?session=<uuid> on mount and polls during APPLYING until DONE", async () => {
+    const recoveredId = "11111111-1111-4111-8111-111111111111";
+    window.history.replaceState(null, "", `/workspace?session=${recoveredId}`);
+
+    const applyingResponse = {
+      session: {
+        id: recoveredId,
+        title: "Setup kos recovery",
+        routerTarget: "chr-local",
+        status: "APPLYING",
+        brief: "Setup kos recovery",
+        revisionCount: 0,
+        activeProposal: {
+          id: "p-rec-1",
+          routerTarget: "chr-local",
+          status: "APPLYING",
+          version: 1,
+          goal: "Setup kos recovery",
+          clarifyRounds: 0,
+          revisionCount: 0,
+          appliedResources: [
+            {
+              stepId: "s1",
+              menu: "/interface/bridge",
+              kind: "add",
+              objectId: "*1",
+              rollbackRank: 10,
+              label: "Bridge br-penghuni",
+            },
+          ],
+          verification: null,
+        },
+        messages: [
+          {
+            id: "m1",
+            role: "user",
+            kind: "user",
+            payload: { text: "Setup kos recovery" },
+            proposalId: "p-rec-1",
+            createdAt: "2026-12-17T02:00:00Z",
+          },
+        ],
+      },
+      proposals: [],
+    };
+
+    const doneVerification = {
+      passedCount: 4,
+      totalCount: 4,
+      overall: "pass",
+      appliedCount: 1,
+      skippedCount: 0,
+      checkedAt: "2026-12-17T02:00:05Z",
+      checks: [
+        {
+          id: "readback",
+          title: "Pengaturan tersimpan di router",
+          detail: "Semua 1 perubahan ditemukan aktif.",
+          status: "pass",
+          durationMs: 30,
+          severity: "hard",
+        },
+      ],
+      activeSettingsSummary: [],
+    };
+
+    const doneResponse = {
+      session: {
+        id: recoveredId,
+        title: "Setup kos recovery",
+        routerTarget: "chr-local",
+        status: "DONE",
+        brief: "Setup kos recovery",
+        revisionCount: 0,
+        activeProposal: null,
+        messages: [
+          ...applyingResponse.session.messages,
+          {
+            id: "m2",
+            role: "assistant",
+            kind: "system_notice",
+            payload: {
+              text: "Pengaturan aktif dan lulus uji.",
+              verification: doneVerification,
+            },
+            proposalId: "p-rec-1",
+            createdAt: "2026-12-17T02:00:05Z",
+          },
+        ],
+      },
+      proposals: [
+        {
+          ...applyingResponse.session.activeProposal,
+          status: "DONE",
+          verification: doneVerification,
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(applyingResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(doneResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    // Mount hydrates into APPLYING state
+    await waitFor(() => {
+      expect(screen.getByText("Menerapkan config...")).toBeInTheDocument();
+    });
+
+    // Polling interval (1.5s) transitions recovered session to DONE ("Terverifikasi")
+    await waitFor(
+      () => {
+        expect(screen.getByText("Terverifikasi")).toBeInTheDocument();
+      },
+      { timeout: 4000 }
+    );
+    expect(
+      screen.getAllByText(/4 dari 4 pengujian berhasil/i).length
+    ).toBeGreaterThan(0);
   });
 });

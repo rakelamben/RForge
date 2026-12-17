@@ -4,13 +4,18 @@ import * as React from "react";
 import type { AgentSessionStatus, RouterTargetId } from "@/db/schema";
 import type {
   AnswerOutput,
+  AppliedResourceRecord,
+  ApplyStepProgress,
   ChangeProposalView,
   ClarifyOutput,
   PlanOutput,
+  RollbackReport,
+  RollbackStepResult,
   SessionView,
   SseEventPayloadMap,
   ToolCallLog,
   ValidationResult,
+  VerificationReport,
 } from "@/lib/agent/schemas";
 import { extractSseMessages } from "@/lib/agent/sse";
 
@@ -45,6 +50,15 @@ export type FeedEntry =
       routerFindings: string[];
       highRiskSummary?: string;
       isRevision?: boolean;
+    }
+  | {
+      id: string;
+      kind: "apply_result";
+      status: AgentSessionStatus;
+      summaryText: string;
+      appliedSteps: ApplyStepProgress[];
+      verification: VerificationReport | null;
+      rollback: RollbackReport | null;
     };
 
 export interface AgentStreamState {
@@ -54,6 +68,7 @@ export interface AgentStreamState {
   previousStatusBeforeRequest: AgentSessionStatus | null;
   isReadOnlyAnswer: boolean;
   isStreaming: boolean;
+  pendingMutationAction: "retest" | "rollback" | null;
   phaseMessage: string | null;
   modelUsed: string | null;
   fallbackTriggered: boolean;
@@ -61,12 +76,19 @@ export interface AgentStreamState {
   activeProposal: ChangeProposalView | null;
   activePlan: PlanOutput | null;
   activeValidation: ValidationResult | null;
+  appliedSteps: ApplyStepProgress[];
+  rollbackSteps: RollbackStepResult[];
+  activeVerification: VerificationReport | null;
+  activeRollback: RollbackReport | null;
+  approvalInlineError: string | null;
   feed: FeedEntry[];
   error: { code: string; message: string } | null;
   lastFailedAction:
     | { kind: "start"; routerTarget: RouterTargetId; brief: string }
     | { kind: "reply"; message: string }
     | { kind: "reject" }
+    | { kind: "retest" }
+    | { kind: "rollback" }
     | null;
 }
 
@@ -77,6 +99,7 @@ const INITIAL_STATE: AgentStreamState = {
   previousStatusBeforeRequest: null,
   isReadOnlyAnswer: false,
   isStreaming: false,
+  pendingMutationAction: null,
   phaseMessage: null,
   modelUsed: null,
   fallbackTriggered: false,
@@ -84,6 +107,11 @@ const INITIAL_STATE: AgentStreamState = {
   activeProposal: null,
   activePlan: null,
   activeValidation: null,
+  appliedSteps: [],
+  rollbackSteps: [],
+  activeVerification: null,
+  activeRollback: null,
+  approvalInlineError: null,
   feed: [],
   error: null,
   lastFailedAction: null,
@@ -134,17 +162,61 @@ type SseAction =
       type: "SSE_EVENT";
       event: "plan_ready";
       payload: SseEventPayloadMap["plan_ready"];
+    }
+  | {
+      type: "SSE_EVENT";
+      event: "step_applied";
+      payload: SseEventPayloadMap["step_applied"];
+    }
+  | {
+      type: "SSE_EVENT";
+      event: "rollback_started";
+      payload: SseEventPayloadMap["rollback_started"];
+    }
+  | {
+      type: "SSE_EVENT";
+      event: "rollback_step";
+      payload: SseEventPayloadMap["rollback_step"];
+    }
+  | {
+      type: "SSE_EVENT";
+      event: "session_finished";
+      payload: SseEventPayloadMap["session_finished"];
     };
 
 type Action =
   | { type: "RESET" }
+  | { type: "HYDRATE_SESSION"; state: AgentStreamState }
   | {
       type: "START_REQUEST";
       userText?: string;
       includeToolsPlaceholder: boolean;
     }
+  | { type: "START_APPROVE" }
+  | {
+      type: "START_MUTATION_ACTION";
+      action: "retest" | "rollback";
+      phaseMessage: string;
+    }
   | { type: "START_REJECT" }
   | SseAction
+  | {
+      type: "APPROVE_INLINE_ERROR";
+      code: string;
+      message: string;
+      stale?: boolean;
+    }
+  | {
+      type: "RETEST_COMPLETED";
+      session: SessionView;
+      verification: VerificationReport;
+    }
+  | {
+      type: "MANUAL_ROLLBACK_COMPLETED";
+      session: SessionView;
+      rollback: RollbackReport;
+      summaryText: string;
+    }
   | {
       type: "PROPOSAL_REJECTED";
       session: SessionView;
@@ -264,10 +336,227 @@ function rollbackPendingTurn(feed: FeedEntry[]): FeedEntry[] {
   return trimmed;
 }
 
+interface HydratedSessionMessage {
+  id: string;
+  role: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  proposalId: string | null;
+  createdAt: string;
+}
+
+interface HydratedSessionResponse {
+  session: SessionView & {
+    messages: HydratedSessionMessage[];
+  };
+  proposals: ChangeProposalView[];
+}
+
+function buildAppliedStepsFromResources(
+  resources: AppliedResourceRecord[],
+  expectedTotal?: number
+): ApplyStepProgress[] {
+  const total = Math.max(resources.length, expectedTotal ?? resources.length);
+  return resources.map((r, idx) => ({
+    stepId: r.stepId,
+    index: idx + 1,
+    total,
+    status: "applied",
+    label: r.label,
+    detail: r.label,
+  }));
+}
+
+function defaultPhaseMessageForStatus(
+  status: AgentSessionStatus
+): string | null {
+  if (status === "APPLYING") return "Menerapkan konfigurasi ke router...";
+  if (status === "VERIFYING")
+    return "Memverifikasi pengaturan & koneksi internet...";
+  if (status === "ROLLING_BACK")
+    return "Membatalkan perubahan secara terurut...";
+  if (status === "INSPECTING") return "Memeriksa router...";
+  if (status === "PLANNING") return "Menyusun rencana...";
+  if (status === "VALIDATING") return "Memvalidasi rencana...";
+  return null;
+}
+
+function buildHydratedState(
+  payload: HydratedSessionResponse
+): AgentStreamState {
+  const { session, proposals } = payload;
+  const feed: FeedEntry[] = [];
+  let latestRollback: RollbackReport | null = null;
+  let latestRollbackProposalId: string | null = null;
+
+  for (const msg of session.messages) {
+    const p = msg.payload ?? {};
+    if (msg.kind === "user") {
+      feed.push({
+        id: msg.id,
+        kind: "user",
+        text: typeof p.text === "string" ? p.text : "",
+      });
+    } else if (msg.kind === "tools") {
+      const tools = Array.isArray(p.tools)
+        ? (p.tools as ActiveToolProgress[])
+        : [];
+      if (tools.length > 0) {
+        feed.push({
+          id: msg.id,
+          kind: "tools",
+          tools,
+          isRunning: false,
+          phaseMessage: "Pemeriksaan router selesai",
+        });
+      }
+    } else if (msg.kind === "answer" && p.answer) {
+      feed.push({
+        id: msg.id,
+        kind: "answer",
+        answer: p.answer as AnswerOutput,
+      });
+    } else if (msg.kind === "clarify" && p.clarify) {
+      feed.push({
+        id: msg.id,
+        kind: "clarify",
+        clarify: p.clarify as ClarifyOutput,
+      });
+    } else if (
+      msg.kind === "plan_summary" &&
+      p.proposal &&
+      p.plan &&
+      p.validation
+    ) {
+      feed.push({
+        id: msg.id,
+        kind: "plan",
+        proposal: p.proposal as ChangeProposalView,
+        plan: p.plan as PlanOutput,
+        validation: p.validation as ValidationResult,
+        routerFindings: Array.isArray(p.routerFindings)
+          ? (p.routerFindings as string[])
+          : [],
+        highRiskSummary:
+          typeof p.highRiskSummary === "string" ? p.highRiskSummary : undefined,
+        isRevision: Boolean(p.isRevision),
+      });
+    } else if (msg.kind === "system_notice") {
+      const text = typeof p.text === "string" ? p.text : "";
+      const verification = p.verification as VerificationReport | undefined;
+      const rollback = p.rollback as RollbackReport | undefined;
+
+      if (rollback) {
+        latestRollback = rollback;
+        latestRollbackProposalId = msg.proposalId;
+      }
+
+      if (verification) {
+        feed.push({
+          id: msg.id,
+          kind: "apply_result",
+          status:
+            verification.overall === "pass" ? "DONE" : "DONE_WITH_WARNING",
+          summaryText: text,
+          appliedSteps: [],
+          verification,
+          rollback: null,
+        });
+      } else if (rollback && rollback.triggeredBy !== "manual") {
+        feed.push({
+          id: msg.id,
+          kind: "apply_result",
+          status: rollback.completed ? "ROLLED_BACK" : "FAILED",
+          summaryText: text,
+          appliedSteps: [],
+          verification: null,
+          rollback,
+        });
+      } else if (text) {
+        feed.push({
+          id: msg.id,
+          kind: "system_notice",
+          text,
+        });
+      }
+    }
+  }
+
+  const latestProposal =
+    session.activeProposal ??
+    (proposals.length > 0 ? proposals[proposals.length - 1] : null);
+
+  const showProposalArtifacts = Boolean(
+    latestProposal &&
+      session.status !== "REJECTED" &&
+      session.status !== "CANCELLED" &&
+      session.status !== "STALE"
+  );
+
+  const isRolledBackOrFailed =
+    session.status === "ROLLED_BACK" || session.status === "FAILED";
+
+  const activeVerification =
+    showProposalArtifacts && !isRolledBackOrFailed
+      ? latestProposal?.verification ?? null
+      : null;
+
+  const activeRollback =
+    isRolledBackOrFailed &&
+    latestRollback &&
+    (!latestProposal ||
+      !latestRollbackProposalId ||
+      latestRollbackProposalId === latestProposal.id)
+      ? latestRollback
+      : null;
+
+  const appliedSteps =
+    showProposalArtifacts && latestProposal?.appliedResources?.length
+      ? buildAppliedStepsFromResources(
+          latestProposal.appliedResources,
+          latestProposal.validation?.activeStepCount
+        )
+      : [];
+
+  const isReadOnlyAnswer =
+    session.status === "DONE" &&
+    !session.activeProposal &&
+    !activeVerification &&
+    feed.some((entry) => entry.kind === "answer");
+
+  return {
+    ...INITIAL_STATE,
+    sessionId: session.id,
+    sessionTitle: session.title,
+    status: session.status,
+    isReadOnlyAnswer,
+    isStreaming: false,
+    pendingMutationAction: null,
+    phaseMessage: defaultPhaseMessageForStatus(session.status),
+    modelUsed: session.modelUsed ?? null,
+    fallbackTriggered: session.fallbackTriggered ?? false,
+    revisionCount:
+      latestProposal?.revisionCount ?? session.revisionCount ?? 0,
+    activeProposal: showProposalArtifacts ? latestProposal : null,
+    activePlan: showProposalArtifacts ? latestProposal?.plan ?? null : null,
+    activeValidation: showProposalArtifacts
+      ? latestProposal?.validation ?? null
+      : null,
+    appliedSteps,
+    rollbackSteps: activeRollback?.steps ?? [],
+    activeVerification,
+    activeRollback,
+    feed,
+  };
+}
+
 function reducer(state: AgentStreamState, action: Action): AgentStreamState {
   switch (action.type) {
     case "RESET":
       return INITIAL_STATE;
+
+    case "HYDRATE_SESSION":
+      return action.state;
 
     case "START_REQUEST": {
       const nextFeed: FeedEntry[] = [...state.feed];
@@ -301,12 +590,39 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
       };
     }
 
+    case "START_APPROVE":
+      return {
+        ...state,
+        previousStatusBeforeRequest: state.status,
+        isStreaming: true,
+        status: "APPLYING",
+        phaseMessage: "Menerapkan konfigurasi ke router...",
+        appliedSteps: [],
+        rollbackSteps: [],
+        activeVerification: null,
+        activeRollback: null,
+        approvalInlineError: null,
+        error: null,
+        lastFailedAction: null,
+      };
+
+    case "START_MUTATION_ACTION":
+      return {
+        ...state,
+        previousStatusBeforeRequest: state.status,
+        isStreaming: true,
+        pendingMutationAction: action.action,
+        phaseMessage: action.phaseMessage,
+        error: null,
+      };
+
     case "START_REJECT":
       return {
         ...state,
         previousStatusBeforeRequest: state.status,
         isStreaming: true,
         phaseMessage: "Menolak rencana...",
+        approvalInlineError: null,
         error: null,
         lastFailedAction: null,
       };
@@ -411,7 +727,9 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
               answer: action.payload.answer,
             }
           );
-          if (!action.payload.session.activeProposal) {
+          // Clear draft plan artifacts when proposal was cancelled/absent,
+          // while preserving verified config artifacts on read-only follow-up questions
+          if (!action.payload.session.activeProposal && !state.activeVerification) {
             return {
               ...next,
               activeProposal: null,
@@ -460,10 +778,131 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
             activeProposal: action.payload.proposal,
             activePlan: action.payload.plan,
             activeValidation: action.payload.validation,
+            // Clear any previous proposal's apply/verify/rollback data so Right Pane switches cleanly to Plan & Diff
+            appliedSteps: [],
+            rollbackSteps: [],
+            activeVerification: null,
+            activeRollback: null,
+            approvalInlineError: null,
+          };
+        }
+
+        case "step_applied":
+          return {
+            ...state,
+            appliedSteps: [...state.appliedSteps, action.payload],
+          };
+
+        case "rollback_started":
+          return {
+            ...state,
+            status: "ROLLING_BACK",
+            phaseMessage: "Membatalkan perubahan secara terurut...",
+            rollbackSteps: [],
+          };
+
+        case "rollback_step":
+          return {
+            ...state,
+            rollbackSteps: [...state.rollbackSteps, action.payload],
+          };
+
+        case "session_finished": {
+          const { status, session, proposal, verification, rollback, summaryText } =
+            action.payload;
+          return {
+            ...state,
+            status,
+            previousStatusBeforeRequest: null,
+            // Keep StatusChip visible as "Terverifikasi" for verified config applies!
+            isReadOnlyAnswer: false,
+            isStreaming: false,
+            pendingMutationAction: null,
+            phaseMessage: null,
+            activeProposal: proposal ?? null,
+            activeVerification: verification ?? null,
+            activeRollback: rollback ?? null,
+            approvalInlineError: null,
+            error: null,
+            lastFailedAction: null,
+            feed: [
+              ...finalizePendingToolsEntries(state.feed),
+              {
+                id: nextId("apply"),
+                kind: "apply_result",
+                status,
+                summaryText,
+                appliedSteps: state.appliedSteps,
+                verification: verification ?? null,
+                rollback: rollback ?? null,
+              },
+            ],
+            sessionTitle: session.title ?? state.sessionTitle,
           };
         }
       }
     }
+
+    case "APPROVE_INLINE_ERROR":
+      return {
+        ...state,
+        isStreaming: false,
+        phaseMessage: null,
+        status: action.stale
+          ? "STALE"
+          : state.previousStatusBeforeRequest ?? "AWAIT_APPROVAL",
+        previousStatusBeforeRequest: null,
+        approvalInlineError: action.message,
+        ...(action.stale
+          ? {
+              activeProposal: null,
+              feed: [
+                ...state.feed,
+                {
+                  id: nextId("sys"),
+                  kind: "system_notice",
+                  text: action.message,
+                },
+              ],
+            }
+          : {}),
+      };
+
+    case "RETEST_COMPLETED":
+      return {
+        ...state,
+        status: action.session.status,
+        previousStatusBeforeRequest: null,
+        isReadOnlyAnswer: false,
+        isStreaming: false,
+        pendingMutationAction: null,
+        phaseMessage: null,
+        activeVerification: action.verification,
+        error: null,
+      };
+
+    case "MANUAL_ROLLBACK_COMPLETED":
+      return {
+        ...state,
+        status: action.session.status,
+        previousStatusBeforeRequest: null,
+        isReadOnlyAnswer: false,
+        isStreaming: false,
+        pendingMutationAction: null,
+        phaseMessage: null,
+        activeProposal: null,
+        activeVerification: null,
+        activeRollback: action.rollback,
+        error: null,
+        feed: [
+          ...state.feed,
+          {
+            id: nextId("sys"),
+            kind: "system_notice",
+            text: action.summaryText,
+          },
+        ],
+      };
 
     case "PROPOSAL_REJECTED":
       return {
@@ -501,16 +940,20 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
           ? "FAILED"
           : action.failedAction.kind === "reject"
             ? state.previousStatusBeforeRequest ?? "AWAIT_APPROVAL"
-            : action.failedAction.kind === "reply"
-              ? state.previousStatusBeforeRequest ?? "AWAIT_CLARIFY"
-              : state.previousStatusBeforeRequest ??
-                (nextFeed.length > 0 && state.sessionId ? "FAILED" : null);
+            : action.failedAction.kind === "retest" ||
+                action.failedAction.kind === "rollback"
+              ? state.previousStatusBeforeRequest ?? "DONE"
+              : action.failedAction.kind === "reply"
+                ? state.previousStatusBeforeRequest ?? "AWAIT_CLARIFY"
+                : state.previousStatusBeforeRequest ??
+                  (nextFeed.length > 0 && state.sessionId ? "FAILED" : null);
 
       return {
         ...state,
         sessionId: nextFeed.length === 0 ? null : state.sessionId,
         sessionTitle: nextFeed.length === 0 ? null : state.sessionTitle,
         isStreaming: false,
+        pendingMutationAction: null,
         phaseMessage: null,
         status: recoveredStatus,
         previousStatusBeforeRequest: null,
@@ -533,6 +976,7 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
       return {
         ...state,
         isStreaming: false,
+        pendingMutationAction: null,
         phaseMessage: null,
         feed: finalizePendingToolsEntries(state.feed),
       };
@@ -540,6 +984,30 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
     default:
       return state;
   }
+}
+
+async function readSseResponse(
+  res: Response,
+  onMessage: (msg: { event: string; data: unknown }) => void
+): Promise<boolean> {
+  const reader = res.body?.getReader();
+  if (!reader) return false;
+
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const { messages, remaining } = extractSseMessages(buffer);
+    buffer = remaining;
+
+    for (const msg of messages) {
+      onMessage(msg);
+    }
+  }
+  return true;
 }
 
 export function useAgentSessionStream() {
@@ -551,6 +1019,31 @@ export function useAgentSessionStream() {
     abortRef.current = null;
     dispatch({ type: "RESET" });
   }, []);
+
+  const hydrateSession = React.useCallback(
+    async (
+      sessionId: string,
+      signal?: AbortSignal
+    ): Promise<RouterTargetId | null> => {
+      try {
+        const res = await fetch(`/api/sessions/${sessionId}`, {
+          method: "GET",
+          signal,
+        });
+        if (!res.ok) return null;
+        const payload = (await res.json()) as HydratedSessionResponse;
+        if (signal?.aborted) return null;
+        dispatch({
+          type: "HYDRATE_SESSION",
+          state: buildHydratedState(payload),
+        });
+        return payload.session.routerTarget;
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
 
   const consumeStream = React.useCallback(
     async (
@@ -597,8 +1090,40 @@ export function useAgentSessionStream() {
           return false;
         }
 
-        const reader = res.body?.getReader();
-        if (!reader) {
+        const hasReader = await readSseResponse(res, (msg) => {
+          if (msg.event === "error") {
+            receivedErrorEvent = true;
+            const errData = msg.data as SseEventPayloadMap["error"];
+            // Forgiveness: roll back optimistic user bubble & keep Composer text intact
+            dispatch({
+              type: "STREAM_ERROR",
+              code: errData.code,
+              message: errData.message,
+              failedAction,
+              rollbackOptimisticTurn: true,
+            });
+            return;
+          }
+
+          if (
+            msg.event === "answer_ready" ||
+            msg.event === "clarify_needed" ||
+            msg.event === "plan_ready" ||
+            msg.event === "session_finished"
+          ) {
+            receivedTerminalSuccess = true;
+            // Only clear Composer input AFTER a terminal success event arrives (Forgiveness!)
+            onSuccess?.();
+          }
+
+          dispatch({
+            type: "SSE_EVENT",
+            event: msg.event,
+            payload: msg.data,
+          } as SseAction);
+        });
+
+        if (!hasReader) {
           dispatch({
             type: "STREAM_ERROR",
             code: "EMPTY_STREAM",
@@ -607,49 +1132,6 @@ export function useAgentSessionStream() {
             rollbackOptimisticTurn: true,
           });
           return false;
-        }
-
-        const decoder = new TextDecoder();
-        let buffer = "";
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const { messages, remaining } = extractSseMessages(buffer);
-          buffer = remaining;
-
-          for (const msg of messages) {
-            if (msg.event === "error") {
-              receivedErrorEvent = true;
-              const errData = msg.data as SseEventPayloadMap["error"];
-              // Forgiveness: roll back optimistic user bubble & keep Composer text intact
-              dispatch({
-                type: "STREAM_ERROR",
-                code: errData.code,
-                message: errData.message,
-                failedAction,
-                rollbackOptimisticTurn: true,
-              });
-              continue;
-            }
-
-            if (
-              msg.event === "answer_ready" ||
-              msg.event === "clarify_needed" ||
-              msg.event === "plan_ready"
-            ) {
-              receivedTerminalSuccess = true;
-              // Only clear Composer input AFTER a terminal success event arrives (Forgiveness!)
-              onSuccess?.();
-            }
-
-            dispatch({
-              type: "SSE_EVENT",
-              event: msg.event,
-              payload: msg.data,
-            } as SseAction);
-          }
         }
 
         if (!receivedErrorEvent && !receivedTerminalSuccess) {
@@ -777,12 +1259,211 @@ export function useAgentSessionStream() {
     }
   }, [state.isStreaming, state.sessionId]);
 
+  const approvePlan = React.useCallback(
+    async (options: {
+      secondConfirm: boolean;
+      simulateFailureLastStep: boolean;
+    }): Promise<boolean> => {
+      if (!state.sessionId || state.isStreaming) return false;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      dispatch({ type: "START_APPROVE" });
+
+      const idempotencyKey =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : `apply-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      try {
+        const res = await fetch(`/api/sessions/${state.sessionId}/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            secondConfirm: options.secondConfirm,
+            simulateFailureLastStep: options.simulateFailureLastStep,
+            expectedVersion: state.activeProposal?.version,
+            idempotencyKey,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          const errJson = (await res.json().catch(() => ({}))) as {
+            code?: string;
+            error?: string;
+          };
+          dispatch({
+            type: "APPROVE_INLINE_ERROR",
+            code: errJson.code ?? `HTTP_${res.status}`,
+            message:
+              errJson.error ?? "Gagal memulai penerapan konfigurasi ke router.",
+            stale: errJson.code === "ROUTER_STATE_DRIFT",
+          });
+          return false;
+        }
+
+        let finished = false;
+        const hasReader = await readSseResponse(res, (msg) => {
+          if (msg.event === "session_finished") {
+            finished = true;
+          }
+          if (msg.event === "error") {
+            const errData = msg.data as SseEventPayloadMap["error"];
+            dispatch({
+              type: "APPROVE_INLINE_ERROR",
+              code: errData.code,
+              message: errData.message,
+            });
+            return;
+          }
+          dispatch({
+            type: "SSE_EVENT",
+            event: msg.event,
+            payload: msg.data,
+          } as SseAction);
+        });
+
+        if (!hasReader) {
+          dispatch({
+            type: "APPROVE_INLINE_ERROR",
+            code: "EMPTY_STREAM",
+            message: "Server tidak mengembalikan aliran progres eksekusi.",
+          });
+          return false;
+        }
+
+        if (!finished) {
+          dispatch({ type: "STREAM_END" });
+        }
+        return finished;
+      } catch {
+        if (controller.signal.aborted) return false;
+        dispatch({
+          type: "APPROVE_INLINE_ERROR",
+          code: "NETWORK_ERROR",
+          message:
+            "Koneksi terputus saat eksekusi. Server tetap menuntaskan proses secara aman — muat ulang untuk melihat status terbaru.",
+        });
+        return false;
+      }
+    },
+    [state.activeProposal, state.isStreaming, state.sessionId]
+  );
+
+  const retestConfig = React.useCallback(async (): Promise<boolean> => {
+    if (!state.sessionId || state.isStreaming) return false;
+    dispatch({
+      type: "START_MUTATION_ACTION",
+      action: "retest",
+      phaseMessage: "Menjalankan pengujian ulang koneksi...",
+    });
+    try {
+      const res = await fetch(`/api/sessions/${state.sessionId}/retest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          proposalId: state.activeProposal?.id,
+        }),
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        dispatch({
+          type: "STREAM_ERROR",
+          code: `HTTP_${res.status}`,
+          message: errJson.error ?? "Gagal menjalankan pengujian ulang.",
+          failedAction: { kind: "retest" },
+          rollbackOptimisticTurn: false,
+        });
+        return false;
+      }
+      const payload = (await res.json()) as {
+        session: SessionView;
+        verification: VerificationReport;
+      };
+      dispatch({
+        type: "RETEST_COMPLETED",
+        session: payload.session,
+        verification: payload.verification,
+      });
+      return true;
+    } catch {
+      dispatch({
+        type: "STREAM_ERROR",
+        code: "NETWORK_ERROR",
+        message: "Koneksi terputus saat menjalankan pengujian ulang.",
+        failedAction: { kind: "retest" },
+        rollbackOptimisticTurn: false,
+      });
+      return false;
+    }
+  }, [state.activeProposal, state.isStreaming, state.sessionId]);
+
+  const rollbackManual = React.useCallback(async (): Promise<boolean> => {
+    if (!state.sessionId || state.isStreaming) return false;
+    dispatch({
+      type: "START_MUTATION_ACTION",
+      action: "rollback",
+      phaseMessage: "Membatalkan konfigurasi di router...",
+    });
+    try {
+      const res = await fetch(`/api/sessions/${state.sessionId}/rollback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          proposalId: state.activeProposal?.id,
+        }),
+      });
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
+        dispatch({
+          type: "STREAM_ERROR",
+          code: `HTTP_${res.status}`,
+          message: errJson.error ?? "Gagal menjalankan rollback manual.",
+          failedAction: { kind: "rollback" },
+          rollbackOptimisticTurn: false,
+        });
+        return false;
+      }
+      const payload = (await res.json()) as {
+        session: SessionView;
+        rollback: RollbackReport;
+        summaryText: string;
+      };
+      dispatch({
+        type: "MANUAL_ROLLBACK_COMPLETED",
+        session: payload.session,
+        rollback: payload.rollback,
+        summaryText: payload.summaryText,
+      });
+      return true;
+    } catch {
+      dispatch({
+        type: "STREAM_ERROR",
+        code: "NETWORK_ERROR",
+        message: "Koneksi terputus saat membatalkan konfigurasi.",
+        failedAction: { kind: "rollback" },
+        rollbackOptimisticTurn: false,
+      });
+      return false;
+    }
+  }, [state.activeProposal, state.isStreaming, state.sessionId]);
+
   return {
     state,
+    hydrateSession,
     startSession,
     sendReply,
     cancelProposal,
     rejectProposal,
+    approvePlan,
+    retestConfig,
+    rollbackManual,
     resetSession,
   };
 }

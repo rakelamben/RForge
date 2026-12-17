@@ -6,7 +6,7 @@ import { Tooltip } from "radix-ui";
 import { SidebarSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import type { RouterTargetId } from "@/db/schema";
-import { MAX_CANONICAL_REVISIONS } from "@/lib/agent/schemas";
+import { isValidUuid, MAX_CANONICAL_REVISIONS } from "@/lib/agent/schemas";
 import type { PublicRouterInfo } from "@/lib/router/types";
 import { useAgentSessionStream } from "@/hooks/use-agent-session-stream";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,7 @@ import {
   type ArtifactTabDefinition,
 } from "@/components/workspace/artifact-pane";
 import { PlanDiffPanel } from "@/components/workspace/plan-diff-panel";
+import { ConfigTestPanel } from "@/components/workspace/config-test-panel";
 import { BootstrapScriptModal } from "@/components/workspace/bootstrap-script-modal";
 import { StatusChip } from "@/components/workspace/status-chip";
 import { ChatFeed } from "@/components/workspace/chat-feed";
@@ -81,8 +82,11 @@ export function WorkspaceShell({
     React.useState(initialProbeOnMount);
 
   const [leftSidebarOpen, setLeftSidebarOpen] = React.useState(true);
-  const [rightArtifactOpen, setRightArtifactOpen] = React.useState(false);
-  const [activeArtifactTab, setActiveArtifactTab] = React.useState("plan-diff");
+  const [artifactOverride, setArtifactOverride] = React.useState<{
+    key: string | null;
+    open?: boolean;
+    tabId?: string;
+  }>({ key: null });
   const [bootstrapOpen, setBootstrapOpen] = React.useState(false);
 
   const [brief, setBrief] = React.useState("");
@@ -91,29 +95,64 @@ export function WorkspaceShell({
 
   const {
     state: stream,
+    hydrateSession,
     startSession,
     sendReply,
     cancelProposal,
     rejectProposal,
+    approvePlan,
+    retestConfig,
+    rollbackManual,
     resetSession,
   } = useAgentSessionStream();
 
-  const lastOpenedProposalKeyRef = React.useRef<string | null>(null);
-  React.useEffect(() => {
-    if (!stream.activeProposal || !stream.activeValidation) {
-      if (lastOpenedProposalKeyRef.current !== null) {
-        lastOpenedProposalKeyRef.current = null;
-        setRightArtifactOpen(false);
-      }
-      return;
-    }
-    const key = `${stream.activeProposal.id}-v${stream.activeProposal.version}`;
-    if (lastOpenedProposalKeyRef.current !== key) {
-      lastOpenedProposalKeyRef.current = key;
-      setRightArtifactOpen(true);
-      setActiveArtifactTab("plan-diff");
-    }
-  }, [stream.activeProposal, stream.activeValidation]);
+  const [isResettingSandbox, setIsResettingSandbox] = React.useState(false);
+
+  const hasConfigTestData = Boolean(
+    stream.appliedSteps.length > 0 ||
+      stream.activeVerification ||
+      stream.activeRollback ||
+      stream.status === "APPLYING" ||
+      stream.status === "VERIFYING" ||
+      stream.status === "ROLLING_BACK"
+  );
+
+  // Pure derived artifact panel state (auto-opens on plan_ready / APPLY / Config Test, closes on reject/reset)
+  const artifactContextKey = hasConfigTestData
+    ? `config:${stream.sessionId ?? "none"}`
+    : stream.activeProposal && stream.activeValidation
+      ? `plan:${stream.activeProposal.id}-v${stream.activeProposal.version}`
+      : null;
+
+  const overrideMatches = artifactOverride.key === artifactContextKey;
+  const rightArtifactOpen =
+    overrideMatches && artifactOverride.open !== undefined
+      ? artifactOverride.open
+      : artifactContextKey !== null;
+  const activeArtifactTab =
+    overrideMatches && artifactOverride.tabId !== undefined
+      ? artifactOverride.tabId
+      : hasConfigTestData
+        ? "config-test"
+        : "plan-diff";
+
+  function setRightArtifactOpen(next: boolean | ((prev: boolean) => boolean)) {
+    const resolved = typeof next === "function" ? next(rightArtifactOpen) : next;
+    setArtifactOverride((prev) => ({
+      ...(prev.key === artifactContextKey ? prev : { key: artifactContextKey }),
+      key: artifactContextKey,
+      open: resolved,
+    }));
+  }
+
+  function setActiveArtifactTab(tabId: string) {
+    setArtifactOverride((prev) => ({
+      ...(prev.key === artifactContextKey ? prev : { key: artifactContextKey }),
+      key: artifactContextKey,
+      open: true,
+      tabId,
+    }));
+  }
 
   const selectedRouter =
     routers.find((r) => r.id === selectedRouterId) ?? routers[0] ?? null;
@@ -140,6 +179,54 @@ export function WorkspaceShell({
       behavior: reduced ? "auto" : "smooth",
     });
   }, [hasConversation, stream.feed.length, stream.isStreaming]);
+
+  // Sync active sessionId into URL (?session=<uuid>) for seamless browser-refresh recovery
+  React.useEffect(() => {
+    if (typeof window === "undefined" || !stream.sessionId) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("session") !== stream.sessionId) {
+      url.searchParams.set("session", stream.sessionId);
+      window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  }, [stream.sessionId]);
+
+  // Recover persisted session state on mount when ?session=<uuid> is present
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const urlSessionId = new URLSearchParams(window.location.search).get("session");
+    if (!urlSessionId || !isValidUuid(urlSessionId)) return;
+
+    const controller = new AbortController();
+    void hydrateSession(urlSessionId, controller.signal).then((routerTarget) => {
+      if (routerTarget && !controller.signal.aborted) {
+        setSelectedRouterId(routerTarget);
+      }
+    });
+
+    return () => controller.abort();
+  }, [hydrateSession]);
+
+  // Poll GET /api/sessions/[id] every 1.5s when recovering mid-APPLY / VERIFY / ROLLING_BACK
+  const isInFlightRecovery =
+    Boolean(stream.sessionId) &&
+    !stream.isStreaming &&
+    (stream.status === "APPLYING" ||
+      stream.status === "VERIFYING" ||
+      stream.status === "ROLLING_BACK");
+
+  React.useEffect(() => {
+    if (!isInFlightRecovery || !stream.sessionId) return;
+    const sessionId = stream.sessionId;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void hydrateSession(sessionId, controller.signal);
+    }, 1500);
+
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [hydrateSession, isInFlightRecovery, stream.sessionId]);
 
   // Non-blocking initial router probe so /workspace paints instantly
   React.useEffect(() => {
@@ -198,12 +285,18 @@ export function WorkspaceShell({
   function handleResetNewSession() {
     resetSession();
     setBrief("");
-    setRightArtifactOpen(false);
-    lastOpenedProposalKeyRef.current = null;
+    setArtifactOverride({ key: null, open: false });
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("session")) {
+        url.searchParams.delete("session");
+        window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+      }
+    }
     textareaRef.current?.focus();
   }
 
-  function handleResetSandboxClick() {
+  async function handleResetSandboxClick() {
     if (!selectedRouter?.isSandbox) {
       toast.info(
         "Reset Sandbox hanya tersedia untuk target sandbox (CHR/Mock)."
@@ -214,9 +307,36 @@ export function WorkspaceShell({
       toast.error("Router sandbox sedang offline.");
       return;
     }
-    toast.info(
-      `Target ${selectedRouter.label} siap. Eksekusi Reset Sandbox otomatis akan aktif bersama mesin Rollback.`
-    );
+    if (isResettingSandbox || stream.isStreaming) return;
+
+    setIsResettingSandbox(true);
+    try {
+      const res = await fetch("/api/sandbox/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ routerTarget: selectedRouter.id }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        error?: string;
+        partial?: boolean;
+      };
+      if (!res.ok) {
+        toast.error(payload.error ?? "Gagal mereset sandbox.");
+        return;
+      }
+      if (payload.partial) {
+        toast.warning(
+          payload.message ?? "Sebagian objek sandbox gagal dibersihkan."
+        );
+        return;
+      }
+      toast.success(payload.message ?? "Reset Sandbox berhasil.");
+    } catch {
+      toast.error("Koneksi terputus saat menjalankan Reset Sandbox.");
+    } finally {
+      setIsResettingSandbox(false);
+    }
   }
 
   async function handleSendBrief(e?: React.FormEvent) {
@@ -243,6 +363,10 @@ export function WorkspaceShell({
     if (!failed || stream.isStreaming) return;
     if (failed.kind === "reject") {
       await handleRejectPlan();
+    } else if (failed.kind === "retest") {
+      await handleRetestConfig();
+    } else if (failed.kind === "rollback") {
+      await handleManualRollback();
     } else if (failed.kind === "reply") {
       await sendReply(failed.message, () => setBrief(""));
     } else {
@@ -255,15 +379,28 @@ export function WorkspaceShell({
     textareaRef.current?.focus();
   }
 
-  function handleApprovePlan(options: {
+  async function handleApprovePlan(options: {
     secondConfirm: boolean;
     simulateFailureLastStep: boolean;
   }) {
-    toast.info(
-      options.simulateFailureLastStep
-        ? "Persetujuan terverifikasi (Mode Uji Demo aktif). Eksekusi perubahan & simulasi Auto-Rollback akan segera tersedia."
-        : "Persetujuan terverifikasi. Eksekusi perubahan & pengujian otomatis ke router akan segera tersedia."
-    );
+    // Clear any manual panel override so derived state opens Config Test during APPLYING
+    // and naturally returns to Plan & Diff if pre-apply returns 409 ROUTER_LOCKED / 400.
+    setArtifactOverride({ key: null });
+    await approvePlan(options);
+  }
+
+  async function handleRetestConfig() {
+    const ok = await retestConfig();
+    if (ok) {
+      toast.success("Pengujian ulang selesai.");
+    }
+  }
+
+  async function handleManualRollback() {
+    const ok = await rollbackManual();
+    if (ok) {
+      toast.info("Konfigurasi berhasil dibatalkan (Rollback Manual).");
+    }
   }
 
   async function handleRejectPlan() {
@@ -282,29 +419,50 @@ export function WorkspaceShell({
       ? "Tulis jawaban klarifikasi Anda di sini..."
       : isAwaitingApproval
         ? 'Tulis revisi rencana... (mis. "Ubah limit tamu ke 10M" atau "Hapus subnet tamu")'
-        : "Tulis kebutuhan jaringan atau tanyakan status router... Contoh: Buat 2 subnet untuk kos (penghuni & tamu limit 5M), isolasi tamu dari LAN.";
+        : 'Tanyakan status router atau tulis perubahan lanjutan... (mis. "Cek daftar perangkat aktif")';
 
-  const artifactTabs: ArtifactTabDefinition[] = stream.activeValidation
-    ? [
-        {
-          id: "plan-diff",
-          label: "Plan & Diff",
-          content: <PlanDiffPanel validation={stream.activeValidation} />,
-        },
-        {
-          id: "config-test",
-          label: "Config Test",
-          disabled: true,
-          content: null,
-        },
-        {
-          id: "handover-bast",
-          label: "Laporan BAST",
-          disabled: true,
-          content: null,
-        },
-      ]
-    : [];
+  const artifactTabs: ArtifactTabDefinition[] =
+    stream.activeValidation || hasConfigTestData
+      ? [
+          {
+            id: "plan-diff",
+            label: "Plan & Diff",
+            disabled: !stream.activeValidation,
+            content: stream.activeValidation ? (
+              <PlanDiffPanel validation={stream.activeValidation} />
+            ) : null,
+          },
+          {
+            id: "config-test",
+            label: "Config Test",
+            disabled: !hasConfigTestData,
+            content: (
+              <ConfigTestPanel
+                status={stream.status}
+                phaseMessage={stream.phaseMessage}
+                appliedSteps={stream.appliedSteps}
+                rollbackSteps={stream.rollbackSteps}
+                verification={stream.activeVerification}
+                rollback={stream.activeRollback}
+                isRetesting={stream.pendingMutationAction === "retest"}
+                isRollingBack={stream.pendingMutationAction === "rollback"}
+                onRetest={() => {
+                  void handleRetestConfig();
+                }}
+                onManualRollback={() => {
+                  void handleManualRollback();
+                }}
+              />
+            ),
+          },
+          {
+            id: "handover-bast",
+            label: "Laporan BAST",
+            disabled: true,
+            content: null,
+          },
+        ]
+      : [];
 
   return (
     <Tooltip.Provider delayDuration={200}>
@@ -472,6 +630,7 @@ export function WorkspaceShell({
                       onRefreshRouters={refreshRouters}
                       onOpenBootstrap={() => setBootstrapOpen(true)}
                       onResetSandbox={handleResetSandboxClick}
+                      isResettingSandbox={isResettingSandbox}
                       brief={brief}
                       onBriefChange={setBrief}
                       onSubmit={handleSendBrief}
@@ -510,20 +669,31 @@ export function WorkspaceShell({
                   <div className="mx-auto flex w-full max-w-[688px] flex-col gap-5">
                     <ChatFeed
                       entries={stream.feed}
+                      sessionStatus={stream.status}
                       isAwaitingClarify={stream.status === "AWAIT_CLARIFY"}
                       isAwaitingApproval={isAwaitingApproval}
                       isStreaming={stream.isStreaming}
+                      approvalInlineError={stream.approvalInlineError}
                       onQuickAnswer={handleQuickClarifyAnswer}
                       onCancelClarify={() => {
                         void cancelProposal();
                       }}
-                      onApprovePlan={handleApprovePlan}
+                      onApprovePlan={(opts) => {
+                        void handleApprovePlan(opts);
+                      }}
                       onRejectPlan={() => {
                         void handleRejectPlan();
                       }}
                       onOpenArtifactPane={() => {
                         setRightArtifactOpen(true);
                         setActiveArtifactTab("plan-diff");
+                      }}
+                      onOpenBastTab={() => {
+                        setRightArtifactOpen(true);
+                        setActiveArtifactTab("config-test");
+                        toast.info(
+                          "Tab Laporan BAST lengkap & Export PDF A4 akan tersedia pada tahap berikutnya."
+                        );
                       }}
                     />
 
@@ -556,11 +726,18 @@ export function WorkspaceShell({
                           ? "Memeriksa..."
                           : stream.status === "VALIDATING"
                             ? "Memvalidasi..."
-                            : "Menyusun..."
+                            : stream.status === "APPLYING"
+                              ? "Menerapkan..."
+                              : stream.status === "VERIFYING"
+                                ? "Memverifikasi..."
+                                : stream.status === "ROLLING_BACK"
+                                  ? "Rollback..."
+                                  : "Menyusun..."
                       }
                       onRefreshRouters={refreshRouters}
                       onOpenBootstrap={() => setBootstrapOpen(true)}
                       onResetSandbox={handleResetSandboxClick}
+                      isResettingSandbox={isResettingSandbox}
                       brief={brief}
                       onBriefChange={setBrief}
                       onSubmit={handleSendBrief}
@@ -607,7 +784,9 @@ export function WorkspaceShell({
                 : undefined
             }
             footerRight={
-              stream.activeValidation ? "Auto-rollback aktif" : undefined
+              stream.activeValidation || hasConfigTestData
+                ? "Auto-rollback aktif"
+                : undefined
             }
           />
         </div>
