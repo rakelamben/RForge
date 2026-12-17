@@ -114,7 +114,8 @@ export class ScriptedLlmGateway implements LlmGateway {
         }
         return true;
       },
-      this.models
+      this.models,
+      { useCircuitBreaker: false, microRetryDelayMs: 0 }
     );
 
     let executed = 0;
@@ -147,7 +148,8 @@ export class ScriptedLlmGateway implements LlmGateway {
         }
         return typeof next === "function" ? next(input) : next;
       },
-      this.models
+      this.models,
+      { useCircuitBreaker: false, microRetryDelayMs: 0 }
     );
 
     return {
@@ -175,7 +177,8 @@ export class ScriptedLlmGateway implements LlmGateway {
         }
         return typeof next === "function" ? next(input) : next;
       },
-      this.models
+      this.models,
+      { useCircuitBreaker: false, microRetryDelayMs: 0 }
     );
 
     return {

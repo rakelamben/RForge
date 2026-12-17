@@ -1,6 +1,7 @@
 import type { AuditPhase } from "@/db/schema";
 import type { RouterClient, RouterProfile } from "@/lib/router/types";
 import type { LlmGateway } from "@/lib/llm/types";
+import { extractHttpStatus, LlmExecutionError } from "@/lib/llm/fallback";
 import {
   computeFactsFingerprint,
   MAX_CLARIFY_ROUNDS,
@@ -217,11 +218,43 @@ function summarizeHighRiskImpact(validation: ValidationResult): string | undefin
 function toFriendlyOrchestratorError(err: unknown): {
   code: string;
   message: string;
+  httpStatus?: number;
+  attemptedModels?: string[];
 } {
+  if (err instanceof LlmExecutionError) {
+    if (err.isQuotaExceeded) {
+      return {
+        code: "LLM_RATE_LIMIT",
+        message:
+          "Kuota Gemini API sedang penuh (termasuk model cadangan). Tunggu beberapa saat lalu coba lagi.",
+        httpStatus: err.httpStatus,
+        attemptedModels: err.attemptedModels,
+      };
+    }
+    if (err.isOverloaded) {
+      return {
+        code: "LLM_OVERLOADED",
+        message:
+          "Layanan AI Gemini sedang padat sementara. Input Anda tetap aman — tunggu beberapa detik lalu klik Coba Lagi.",
+        httpStatus: err.httpStatus,
+        attemptedModels: err.attemptedModels,
+      };
+    }
+    return {
+      code: "AGENT_EXECUTION_ERROR",
+      message:
+        "Terjadi kendala saat memproses permintaan agen. Input Anda tetap aman — silakan coba lagi.",
+      httpStatus: err.httpStatus,
+      attemptedModels: err.attemptedModels,
+    };
+  }
+
   const raw = err instanceof Error ? err.message : "";
   const lower = raw.toLowerCase();
+  const httpStatus = extractHttpStatus(err);
 
   if (
+    httpStatus === 429 ||
     lower.includes("429") ||
     lower.includes("quota") ||
     lower.includes("resource_exhausted")
@@ -230,12 +263,28 @@ function toFriendlyOrchestratorError(err: unknown): {
       code: "LLM_RATE_LIMIT",
       message:
         "Kuota Gemini API sedang penuh (termasuk model cadangan). Tunggu beberapa saat lalu coba lagi.",
+      httpStatus,
+    };
+  }
+  if (
+    httpStatus === 503 ||
+    httpStatus === 504 ||
+    lower.includes("unavailable") ||
+    lower.includes("deadline_exceeded") ||
+    lower.includes("high demand")
+  ) {
+    return {
+      code: "LLM_OVERLOADED",
+      message:
+        "Layanan AI Gemini sedang padat sementara. Input Anda tetap aman — tunggu beberapa detik lalu klik Coba Lagi.",
+      httpStatus,
     };
   }
   if (lower.includes("api key") || lower.includes("gemini_api_key")) {
     return {
       code: "LLM_CONFIG_ERROR",
       message: "Konfigurasi GEMINI_API_KEY di server belum valid.",
+      httpStatus,
     };
   }
   if (lower.includes("offline") || lower.includes("timeout")) {
@@ -243,12 +292,14 @@ function toFriendlyOrchestratorError(err: unknown): {
       code: "ROUTER_UNREACHABLE",
       message:
         "Router target tidak dapat dijangkau saat inspeksi. Pastikan perangkat aktif lalu coba lagi.",
+      httpStatus,
     };
   }
   return {
     code: "AGENT_EXECUTION_ERROR",
     message:
       "Terjadi kendala saat memproses permintaan agen. Input Anda tetap aman — silakan coba lagi.",
+    httpStatus,
   };
 }
 
@@ -1011,10 +1062,18 @@ export async function runInspectAndDecide(params: {
       phase: currentPhase,
       toolName: "orchestrator_error",
       summary: friendly.message,
-      payload: { code: friendly.code },
+      payload: {
+        code: friendly.code,
+        ...(friendly.httpStatus !== undefined
+          ? { httpStatus: friendly.httpStatus }
+          : {}),
+        ...(friendly.attemptedModels?.length
+          ? { attemptedModels: friendly.attemptedModels }
+          : {}),
+      },
       status: "error",
     });
-    emit("error", friendly);
+    emit("error", { code: friendly.code, message: friendly.message });
     return (await store.getSessionByIdForUser(session.id, userId)) ?? session;
   } finally {
     if (lease.acquired && lease.runId) {
@@ -1444,10 +1503,18 @@ export async function runSessionTurn(params: {
       phase: currentPhase,
       toolName: "turn_error",
       summary: friendly.message,
-      payload: { code: friendly.code },
+      payload: {
+        code: friendly.code,
+        ...(friendly.httpStatus !== undefined
+          ? { httpStatus: friendly.httpStatus }
+          : {}),
+        ...(friendly.attemptedModels?.length
+          ? { attemptedModels: friendly.attemptedModels }
+          : {}),
+      },
       status: "error",
     });
-    emit("error", friendly);
+    emit("error", { code: friendly.code, message: friendly.message });
     return (
       (await store.getSessionByIdForUser(session.id, session.userId)) ?? session
     );

@@ -243,7 +243,7 @@ const FlatIntentParamsSchema = z.object({
 
 export const DecideEnvelopeSchema = z.object({
   type: z.enum(["answer", "clarify", "plan"]),
-  summary: z.string().optional(),
+  summary: z.string(),
   findings: z.array(AnswerFindingSchema).optional(),
   recommendations: z.array(z.string()).optional(),
   contextSummary: z.string().optional(),

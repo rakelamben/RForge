@@ -134,7 +134,7 @@ export function parseRawAgentOutput(rawText: string): AgentOutput {
   if (parsedJson.type === "answer") {
     candidate = {
       type: "answer",
-      summary: parsedJson.summary,
+      summary: parsedJson.summary ?? parsedJson.contextSummary,
       findings: Array.isArray(parsedJson.findings) ? parsedJson.findings : [],
       recommendations: Array.isArray(parsedJson.recommendations)
         ? parsedJson.recommendations
@@ -149,18 +149,28 @@ export function parseRawAgentOutput(rawText: string): AgentOutput {
         : [],
     };
   } else if (parsedJson.type === "plan") {
+    const normalizedSteps = Array.isArray(parsedJson.steps)
+      ? parsedJson.steps.map(normalizeStepForZod)
+      : [];
+    const rawSummary =
+      typeof parsedJson.summary === "string" && parsedJson.summary.trim()
+        ? parsedJson.summary.trim()
+        : typeof parsedJson.contextSummary === "string" &&
+            parsedJson.contextSummary.trim()
+          ? parsedJson.contextSummary.trim()
+          : normalizedSteps.length > 0
+            ? `Rencana konfigurasi siap ditinjau (${normalizedSteps.length} langkah).`
+            : undefined;
     candidate = {
       type: "plan",
-      summary: parsedJson.summary,
+      summary: rawSummary,
       assumptions: Array.isArray(parsedJson.assumptions)
         ? parsedJson.assumptions
         : [],
       unsupportedNotes: Array.isArray(parsedJson.unsupportedNotes)
         ? parsedJson.unsupportedNotes
         : [],
-      steps: Array.isArray(parsedJson.steps)
-        ? parsedJson.steps.map(normalizeStepForZod)
-        : [],
+      steps: normalizedSteps,
     };
   } else {
     throw new Error(
@@ -206,7 +216,7 @@ export class GeminiLlmGateway implements LlmGateway {
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: {
-          timeout: 12000,
+          timeout: 15000,
           retryOptions: { attempts: 1 },
         },
       });
@@ -217,19 +227,23 @@ export class GeminiLlmGateway implements LlmGateway {
 
   async classifyTurn(input: TurnClassifyInput): Promise<TurnClassifyResult> {
     const userPrompt = buildTurnClassifyUserPrompt(input);
-    // Use the lightweight fallback model first for low-latency routing, falling back to primary
+    // Use lightweight fallback models first for low-latency routing, keeping primary as last resort
     const fastFirstModels: ModelConfig = {
       primary: this.models.fallback,
-      fallback: this.models.primary,
+      fallback: this.models.fallbacks?.[0] ?? this.models.primary,
+      fallbacks: [
+        ...(this.models.fallbacks?.slice(1) ?? []),
+        this.models.primary,
+      ],
     };
 
     const {
-      result: response,
+      result: decision,
       modelUsed,
       fallbackTriggered,
     } = await withModelFallback(
-      (model) =>
-        this.modelsApi.generateContent({
+      async (model) => {
+        const response = await this.modelsApi.generateContent({
           model,
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
           config: {
@@ -238,25 +252,26 @@ export class GeminiLlmGateway implements LlmGateway {
             responseMimeType: "application/json",
             responseJsonSchema: TURN_CLASSIFY_RESPONSE_JSON_SCHEMA,
           },
-        }),
-      fastFirstModels
+        });
+        const rawText = response.text;
+        if (!rawText) {
+          throw new SyntaxError("Turn classifier tidak mengembalikan output JSON.");
+        }
+        const parsedJson = JSON.parse(rawText.trim()) as unknown;
+        const validated = TurnClassificationSchema.safeParse(parsedJson);
+        if (!validated.success) {
+          throw new Error(
+            `Validasi hasil Turn Router gagal: ${validated.error.issues[0]?.message ?? "invalid"}`
+          );
+        }
+        return validated.data;
+      },
+      fastFirstModels,
+      { retryOnMalformedJson: true }
     );
 
-    const rawText = response.text;
-    if (!rawText) {
-      throw new Error("Turn classifier tidak mengembalikan output JSON.");
-    }
-
-    const parsedJson = JSON.parse(rawText.trim()) as unknown;
-    const validated = TurnClassificationSchema.safeParse(parsedJson);
-    if (!validated.success) {
-      throw new Error(
-        `Validasi hasil Turn Router gagal: ${validated.error.issues[0]?.message ?? "invalid"}`
-      );
-    }
-
     return {
-      decision: validated.data,
+      decision,
       modelUsed,
       fallbackTriggered,
     };
@@ -295,11 +310,7 @@ export class GeminiLlmGateway implements LlmGateway {
           ? FunctionCallingConfigMode.ANY
           : FunctionCallingConfigMode.AUTO;
 
-      // Sticky fallback inside the same inspect loop so a degraded primary doesn't stall Turn 2+
-      const turnModels: ModelConfig = anyFallback
-        ? { primary: this.models.fallback, fallback: this.models.fallback }
-        : this.models;
-
+      // Process-level circuit breaker automatically skips degraded models across turns & phases
       const {
         result: response,
         modelUsed,
@@ -323,7 +334,7 @@ export class GeminiLlmGateway implements LlmGateway {
               },
             },
           }),
-        turnModels
+        this.models
       );
 
       lastModelUsed = modelUsed;
@@ -403,12 +414,12 @@ export class GeminiLlmGateway implements LlmGateway {
     const userPrompt = buildDecideUserPrompt(input);
 
     const {
-      result: response,
+      result: output,
       modelUsed,
       fallbackTriggered,
     } = await withModelFallback(
-      (model) =>
-        this.modelsApi.generateContent({
+      async (model) => {
+        const response = await this.modelsApi.generateContent({
           model,
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
           config: {
@@ -417,16 +428,17 @@ export class GeminiLlmGateway implements LlmGateway {
             responseMimeType: "application/json",
             responseJsonSchema: DECIDE_RESPONSE_JSON_SCHEMA,
           },
-        }),
-      this.models
+        });
+        const rawText = response.text;
+        if (!rawText) {
+          throw new SyntaxError("Model Gemini tidak mengembalikan output JSON.");
+        }
+        return parseRawAgentOutput(rawText);
+      },
+      this.models,
+      { retryOnMalformedJson: true }
     );
 
-    const rawText = response.text;
-    if (!rawText) {
-      throw new Error("Model Gemini tidak mengembalikan output JSON.");
-    }
-
-    const output = parseRawAgentOutput(rawText);
     return {
       output,
       modelUsed,
@@ -440,12 +452,12 @@ export class GeminiLlmGateway implements LlmGateway {
     const userPrompt = buildCanonicalRevisionUserPrompt(input);
 
     const {
-      result: response,
+      result: output,
       modelUsed,
       fallbackTriggered,
     } = await withModelFallback(
-      (model) =>
-        this.modelsApi.generateContent({
+      async (model) => {
+        const response = await this.modelsApi.generateContent({
           model,
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
           config: {
@@ -454,21 +466,24 @@ export class GeminiLlmGateway implements LlmGateway {
             responseMimeType: "application/json",
             responseJsonSchema: DECIDE_RESPONSE_JSON_SCHEMA,
           },
-        }),
-      this.models
+        });
+        const rawText = response.text;
+        if (!rawText) {
+          throw new SyntaxError(
+            "Model Gemini tidak mengembalikan output revisi JSON."
+          );
+        }
+        const parsed = parseRawAgentOutput(rawText);
+        if (parsed.type !== "plan") {
+          throw new Error(
+            `Revisi Kanonis wajib mengembalikan type="plan", bukan "${parsed.type}".`
+          );
+        }
+        return parsed;
+      },
+      this.models,
+      { retryOnMalformedJson: true }
     );
-
-    const rawText = response.text;
-    if (!rawText) {
-      throw new Error("Model Gemini tidak mengembalikan output revisi JSON.");
-    }
-
-    const output = parseRawAgentOutput(rawText);
-    if (output.type !== "plan") {
-      throw new Error(
-        `Revisi Kanonis wajib mengembalikan type="plan", bukan "${output.type}".`
-      );
-    }
 
     return {
       output,
