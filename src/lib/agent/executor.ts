@@ -50,32 +50,20 @@ async function readFreshStructuralFacts(
   routerClient: RouterClient,
   baselineFacts: RouterFacts | null
 ): Promise<RouterFacts> {
+  // Run fact groups sequentially so RouterOS www-ssl (CHR/hAP) is never hit
+  // by 13 simultaneous TLS handshakes during pre-apply drift check.
   const facts: RouterFacts = {};
-  const tasks: Promise<void>[] = [];
 
   if (!baselineFacts || baselineFacts.topology) {
-    tasks.push(
-      routerClient.getTopology().then((topology) => {
-        facts.topology = topology;
-      })
-    );
+    facts.topology = await routerClient.getTopology();
   }
   if (!baselineFacts || baselineFacts.ipAndDhcp) {
-    tasks.push(
-      routerClient.getIpAndDhcp().then((ipAndDhcp) => {
-        facts.ipAndDhcp = ipAndDhcp;
-      })
-    );
+    facts.ipAndDhcp = await routerClient.getIpAndDhcp();
   }
   if (!baselineFacts || baselineFacts.securityAndQos) {
-    tasks.push(
-      routerClient.getSecurityAndQos().then((securityAndQos) => {
-        facts.securityAndQos = securityAndQos;
-      })
-    );
+    facts.securityAndQos = await routerClient.getSecurityAndQos();
   }
 
-  await Promise.all(tasks);
   return facts;
 }
 

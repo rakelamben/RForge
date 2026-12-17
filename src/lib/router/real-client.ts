@@ -91,6 +91,13 @@ function createNodeHttpsTransport(profile: RouterProfile): RouterHttpTransport {
   const authHeader =
     "Basic " +
     Buffer.from(`${profile.username}:${profile.password}`).toString("base64");
+  // Cap concurrent TLS handshakes to RouterOS www-ssl (single-core CHR & hAP
+  // routers can stall/drop connections when blasted with 10+ simultaneous TLS sockets).
+  const agent = new https.Agent({
+    keepAlive: false,
+    maxSockets: 2,
+    rejectUnauthorized: !profile.tlsInsecure,
+  });
 
   return function nodeHttpsTransport<T = unknown>(
     method: HttpMethod,
@@ -101,11 +108,13 @@ function createNodeHttpsTransport(profile: RouterProfile): RouterHttpTransport {
     return new Promise((resolve, reject) => {
       const payload = body !== undefined ? JSON.stringify(body) : undefined;
       let settled = false;
+      let activeTimer: ReturnType<typeof setTimeout> | null = null;
 
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
-        clearTimeout(deadlineTimer);
+        if (activeTimer) clearTimeout(activeTimer);
+        clearTimeout(outerQueueTimer);
         fn();
       };
 
@@ -115,6 +124,7 @@ function createNodeHttpsTransport(profile: RouterProfile): RouterHttpTransport {
           port: profile.port,
           path: `/rest${path}`,
           method,
+          agent,
           rejectUnauthorized: !profile.tlsInsecure,
           timeout: timeoutMs,
           headers: {
@@ -150,10 +160,18 @@ function createNodeHttpsTransport(profile: RouterProfile): RouterHttpTransport {
         }
       );
 
-      // Total wall-clock deadline (guards against slow DNS/TLS handshakes)
-      const deadlineTimer = setTimeout(() => {
+      // Start per-request deadline once dispatched onto a socket (not while queued in agent pool)
+      req.on("socket", () => {
+        if (settled || activeTimer) return;
+        activeTimer = setTimeout(() => {
+          req.destroy(new Error(`Timeout menghubungi router (${timeoutMs}ms)`));
+        }, timeoutMs);
+      });
+
+      // Outer safety deadline so queued requests can never hang indefinitely
+      const outerQueueTimer = setTimeout(() => {
         req.destroy(new Error(`Timeout menghubungi router (${timeoutMs}ms)`));
-      }, timeoutMs);
+      }, Math.max(timeoutMs * 3, 20000));
 
       req.on("timeout", () => {
         req.destroy(new Error(`Timeout menghubungi router (${timeoutMs}ms)`));
@@ -179,7 +197,7 @@ export class RealRouterClient implements RouterClient {
     method: HttpMethod,
     path: string,
     body?: Record<string, unknown>,
-    timeoutMs = 8000
+    timeoutMs = 10000
   ): Promise<T> {
     const res = await this.transport<T>(method, path, body, timeoutMs);
     if (res.status < 200 || res.status >= 300) {
@@ -193,7 +211,7 @@ export class RealRouterClient implements RouterClient {
   private async getListOrObject(
     menu: AllowedReadMenu,
     query?: Record<string, string>,
-    timeoutMs = 8000
+    timeoutMs = 10000
   ): Promise<Record<string, unknown>[]> {
     const safeMenu = assertAllowedReadMenu(menu);
     const data = await this.requestOk<unknown>(

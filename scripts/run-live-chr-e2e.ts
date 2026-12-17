@@ -391,7 +391,81 @@ async function main() {
         `Live Gemini -> CHR Inspect+Plan failed: status=${liveSession.status}${lastErr ? ` (${lastErr.toolName}: ${lastErr.summary})` : ""}${valErrs ? ` :: ${valErrs}` : ""}`
       );
       console.log(
-        `9. Live Gemini -> Live CHR Integration OK: status=${liveSession.status}, steps=${liveProp?.plan?.steps.length ?? 0}, highRisk=${liveProp?.validation?.highRiskStepCount ?? 0}`
+        `9. Live Gemini -> Live CHR Inspect+Plan OK: status=${liveSession.status}, steps=${liveProp?.plan?.steps.length ?? 0}, highRisk=${liveProp?.validation?.highRiskStepCount ?? 0}`
+      );
+
+      // 10. 100% AI loop: APPLY the Gemini-authored plan on live CHR -> VERIFY -> BAST -> ROLLBACK
+      assert(liveProp, "Gemini proposal missing.");
+      const preLive = await precheckAndAcquireApply({
+        session: liveSession,
+        profile,
+        userId: "eval-user",
+        secondConfirm: true,
+        expectedVersion: liveProp.version,
+        idempotencyKey: `live-gemini-${Date.now()}`,
+        routerClient,
+        store,
+        lockStore,
+      });
+      assert(
+        preLive.ok,
+        `Precheck Gemini plan failed: ${!preLive.ok ? `${preLive.code} ${preLive.error}` : ""}`
+      );
+      const appliedLive = await executeApprovedApply({
+        session: liveSession,
+        proposal: preLive.proposal,
+        leaseRunId: preLive.leaseRunId,
+        profile,
+        secondConfirm: true,
+        simulateFailureLastStep: false,
+        routerClient,
+        store,
+        lockStore,
+        emit: () => {},
+      });
+      console.log(
+        `10. Apply Gemini plan on live CHR: status=${appliedLive.status}, checks=${appliedLive.verification?.passedCount}/${appliedLive.verification?.totalCount} (${appliedLive.verification?.overall})`
+      );
+      for (const c of appliedLive.verification?.checks ?? []) {
+        console.log(`   - [${c.status.toUpperCase()}] ${c.title}: ${c.detail} (${c.durationMs}ms)`);
+      }
+      assert(
+        appliedLive.status === "DONE" || appliedLive.status === "DONE_WITH_WARNING",
+        `Gemini plan apply ended with ${appliedLive.status}`
+      );
+
+      const bastLive = buildBastReportData({
+        proposalId: preLive.proposal.id,
+        sequenceNumber: 1,
+        routerLabel: profile.label,
+        routerOsVersion: probe.version,
+        status: appliedLive.status,
+        plan: preLive.proposal.plan,
+        validation: preLive.proposal.validation,
+        verification: appliedLive.verification,
+      });
+      const mdLive = buildBastMarkdown(bastLive, "Teknisi Live Gemini");
+      assert(
+        !mdLive.includes("Rank 100") && !mdLive.includes("action=drop"),
+        "Gemini BAST leaked internal jargon."
+      );
+      console.log(`11. BAST for Gemini plan OK: ${bastLive.documentNumber} (${mdLive.length} chars)`);
+
+      const rollbackLive = await runManualRollback({
+        session: appliedLive,
+        profile,
+        userId: "eval-user",
+        routerClient,
+        store,
+        lockStore,
+      });
+      assert(rollbackLive.ok, `Rollback Gemini plan failed: ${!rollbackLive.ok ? rollbackLive.error : ""}`);
+      assert(rollbackLive.rollback.completed, "Gemini plan rollback incomplete.");
+      await assertDnsRestored(routerClient, initialDns, "after Gemini plan Manual Rollback");
+      const sweep = await runResetSandbox({ profile, userId: "eval-user", routerClient, lockStore });
+      assert(sweep.ok && sweep.result.removedCount === 0, "CHR not clean after Gemini plan rollback.");
+      console.log(
+        `12. Rollback Gemini plan OK: ${rollbackLive.rollback.steps.length} steps, DNS restored, CHR 0 leftover.`
       );
     }
 
