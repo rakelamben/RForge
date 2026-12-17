@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { and, asc, desc, eq, isNull, lt, or } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, lt, lte, ne, notInArray, or } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agentSessions,
@@ -15,16 +15,23 @@ import {
   type SessionMessageKind,
   type SessionMessageRole,
 } from "@/db/schema";
-import { ACTIVE_PROPOSAL_STATUSES } from "./facts-fingerprint";
-import type {
-  AnswerOutput,
-  AppliedResourceRecord,
-  ClarifyOutput,
-  ClarifyQaEntry,
-  PlanOutput,
-  RouterFacts,
-  ValidationResult,
-  VerificationReport,
+import {
+  ACTIVE_PROPOSAL_STATUSES,
+} from "./facts-fingerprint";
+import {
+  deriveSidebarGroup,
+  IN_FLIGHT_MUTATION_STATUSES,
+  isSessionDeletionBlocked,
+  type AnswerOutput,
+  type AppliedResourceRecord,
+  type ClarifyOutput,
+  type ClarifyQaEntry,
+  type PlanOutput,
+  type RouterFacts,
+  type SessionListItem,
+  type SessionRunSnapshot,
+  type ValidationResult,
+  type VerificationReport,
 } from "./schemas";
 
 export interface StoredClarifyState {
@@ -206,6 +213,42 @@ export interface SessionStore {
 
   appendAuditLog(entry: NewAuditLogInput): Promise<void>;
   listSessionsForUser(userId: string): Promise<StoredSessionRecord[]>;
+  renameSessionForUser(
+    sessionId: string,
+    userId: string,
+    title: string
+  ): Promise<StoredSessionRecord | null>;
+  deleteSessionForUser(
+    sessionId: string,
+    userId: string
+  ): Promise<{ ok: true } | { ok: false; reason: "not_found" | "in_flight" }>;
+}
+
+export function toSessionListItem(
+  record: StoredSessionRecord,
+  now: Date = new Date()
+): SessionListItem {
+  const snapshot: SessionRunSnapshot = {
+    status: record.status,
+    activeRunKind: record.activeRunKind,
+    activeRunExpiresAt: record.activeRunExpiresAt,
+    now,
+  };
+  const hasActiveConfig =
+    record.status === "DONE" ||
+    record.status === "DONE_WITH_WARNING" ||
+    (record.appliedResources.length > 0 && record.status !== "ROLLED_BACK");
+
+  return {
+    id: record.id,
+    title: record.title,
+    routerTarget: record.routerTarget,
+    status: record.status,
+    group: deriveSidebarGroup(snapshot),
+    canDelete: !isSessionDeletionBlocked(snapshot),
+    hasActiveConfig,
+    updatedAt: record.updatedAt.toISOString(),
+  };
 }
 
 export function serializeAnswer(answer: AnswerOutput): string {
@@ -662,6 +705,56 @@ export class DrizzleSessionStore implements SessionStore {
       .orderBy(desc(agentSessions.updatedAt));
     return rows.map(mapSessionRow);
   }
+
+  async renameSessionForUser(
+    sessionId: string,
+    userId: string,
+    title: string
+  ): Promise<StoredSessionRecord | null> {
+    const [row] = await db
+      .update(agentSessions)
+      .set({
+        title,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(agentSessions.id, sessionId), eq(agentSessions.userId, userId))
+      )
+      .returning();
+    return row ? mapSessionRow(row) : null;
+  }
+
+  async deleteSessionForUser(
+    sessionId: string,
+    userId: string
+  ): Promise<{ ok: true } | { ok: false; reason: "not_found" | "in_flight" }> {
+    const now = new Date();
+
+    // Single atomic conditional DELETE on happy path; guards against concurrent APPLY/VERIFY/ROLLBACK
+    const deleted = await db
+      .delete(agentSessions)
+      .where(
+        and(
+          eq(agentSessions.id, sessionId),
+          eq(agentSessions.userId, userId),
+          notInArray(agentSessions.status, [...IN_FLIGHT_MUTATION_STATUSES]),
+          or(
+            isNull(agentSessions.activeRunKind),
+            ne(agentSessions.activeRunKind, "MUTATION"),
+            isNull(agentSessions.activeRunExpiresAt),
+            lte(agentSessions.activeRunExpiresAt, now)
+          )
+        )
+      )
+      .returning({ id: agentSessions.id });
+
+    if (deleted.length > 0) {
+      return { ok: true };
+    }
+
+    const stillExists = await this.getSessionByIdForUser(sessionId, userId);
+    return { ok: false, reason: stillExists ? "in_flight" : "not_found" };
+  }
 }
 
 /**
@@ -978,5 +1071,58 @@ export class InMemorySessionStore implements SessionStore {
     return Array.from(this.sessions.values())
       .filter((s) => s.userId === userId)
       .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+  }
+
+  async renameSessionForUser(
+    sessionId: string,
+    userId: string,
+    title: string
+  ): Promise<StoredSessionRecord | null> {
+    const existing = this.sessions.get(sessionId);
+    if (!existing || existing.userId !== userId) return null;
+    const updated: StoredSessionRecord = {
+      ...existing,
+      title,
+      updatedAt: new Date(),
+    };
+    this.sessions.set(sessionId, updated);
+    return updated;
+  }
+
+  async deleteSessionForUser(
+    sessionId: string,
+    userId: string
+  ): Promise<{ ok: true } | { ok: false; reason: "not_found" | "in_flight" }> {
+    const existing = this.sessions.get(sessionId);
+    if (!existing || existing.userId !== userId) {
+      return { ok: false, reason: "not_found" };
+    }
+    if (
+      isSessionDeletionBlocked({
+        status: existing.status,
+        activeRunKind: existing.activeRunKind,
+        activeRunExpiresAt: existing.activeRunExpiresAt,
+      })
+    ) {
+      return { ok: false, reason: "in_flight" };
+    }
+
+    this.sessions.delete(sessionId);
+    for (const [pid, proposal] of this.proposals.entries()) {
+      if (proposal.sessionId === sessionId) {
+        this.proposals.delete(pid);
+      }
+    }
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      if (this.messages[i].sessionId === sessionId) {
+        this.messages.splice(i, 1);
+      }
+    }
+    for (let i = this.auditLogEntries.length - 1; i >= 0; i--) {
+      if (this.auditLogEntries[i].sessionId === sessionId) {
+        this.auditLogEntries.splice(i, 1);
+      }
+    }
+    return { ok: true };
   }
 }

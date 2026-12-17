@@ -3,6 +3,10 @@ import { redirect } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { isDatabaseConfigured } from "@/db";
 import { getInitialPublicRouters } from "@/lib/router/registry";
+import {
+  DrizzleSessionStore,
+  toSessionListItem,
+} from "@/lib/agent/session-store";
 import { WorkspaceShell } from "@/components/workspace/workspace-shell";
 
 export const dynamic = "force-dynamic";
@@ -31,9 +35,18 @@ export default async function WorkspacePage() {
     redirect("/");
   }
 
-  // Return fast initial profile list (0ms SSR wait) so Workspace paints instantly;
-  // client immediately probes /api/routers in parallel with "Checking..." badge.
+  // Return fast initial profile list (0ms SSR wait) + user's persisted sessions from Neon
   const initialRouters = getInitialPublicRouters();
+  const store = new DrizzleSessionStore();
+  const now = new Date();
+  let initialSessions: ReturnType<typeof toSessionListItem>[] = [];
+  let initialSessionsError: string | null = null;
+  try {
+    const rows = await store.listSessionsForUser(session.user.id);
+    initialSessions = rows.map((row) => toSessionListItem(row, now));
+  } catch {
+    initialSessionsError = "Tidak dapat memuat daftar sesi saat ini.";
+  }
 
   return (
     <WorkspaceShell
@@ -43,7 +56,10 @@ export default async function WorkspacePage() {
         email: session.user.email,
       }}
       initialRouters={initialRouters}
+      initialSessions={initialSessions}
+      initialSessionsError={initialSessionsError}
       initialProbeOnMount
+      enableLiveSessionSync
       modelDisplayLabel={formatModelLabel(process.env.GEMINI_MODEL_PRIMARY)}
     />
   );

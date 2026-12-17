@@ -3,10 +3,16 @@
 import * as React from "react";
 import Image from "next/image";
 import { Tooltip } from "radix-ui";
-import { SidebarSimple } from "@phosphor-icons/react";
+import { MagnifyingGlass, SidebarSimple } from "@phosphor-icons/react";
 import { toast } from "sonner";
 import type { RouterTargetId } from "@/db/schema";
-import { isValidUuid, MAX_CANONICAL_REVISIONS } from "@/lib/agent/schemas";
+import {
+  deriveSidebarGroup,
+  isSessionDeletionBlocked,
+  isValidUuid,
+  MAX_CANONICAL_REVISIONS,
+  type SessionListItem,
+} from "@/lib/agent/schemas";
 import { buildBastReportData } from "@/lib/agent/bast-report";
 import type { PublicRouterInfo } from "@/lib/router/types";
 import { useAgentSessionStream } from "@/hooks/use-agent-session-stream";
@@ -36,7 +42,10 @@ export interface WorkspaceShellProps {
     email: string;
   };
   initialRouters: PublicRouterInfo[];
+  initialSessions?: SessionListItem[];
+  initialSessionsError?: string | null;
   initialProbeOnMount?: boolean;
+  enableLiveSessionSync?: boolean;
   modelDisplayLabel: string;
 }
 
@@ -76,11 +85,24 @@ function formatModelName(raw: string | null, fallback: string): string {
 export function WorkspaceShell({
   user,
   initialRouters,
+  initialSessions = [],
+  initialSessionsError = null,
   initialProbeOnMount = false,
+  enableLiveSessionSync = initialProbeOnMount,
   modelDisplayLabel,
 }: WorkspaceShellProps) {
   const [routers, setRouters] =
     React.useState<PublicRouterInfo[]>(initialRouters);
+  const [sessions, setSessions] =
+    React.useState<SessionListItem[]>(initialSessions);
+  const [isLoadingSessions, setIsLoadingSessions] = React.useState(false);
+  const [sessionsError, setSessionsError] = React.useState<string | null>(
+    initialSessionsError
+  );
+  const [sidebarSearchOpen, setSidebarSearchOpen] = React.useState(false);
+  const [sidebarSearchQuery, setSidebarSearchQuery] = React.useState("");
+  const sessionSwitchAbortRef = React.useRef<AbortController | null>(null);
+
   const [selectedRouterId, setSelectedRouterId] =
     React.useState<RouterTargetId>(() => pickPreferredRouterId(initialRouters));
   const [isCheckingRouters, setIsCheckingRouters] =
@@ -101,6 +123,7 @@ export function WorkspaceShell({
   const {
     state: stream,
     hydrateSession,
+    renameActiveSessionTitle,
     startSession,
     sendReply,
     cancelProposal,
@@ -320,6 +343,245 @@ export function WorkspaceShell({
 
     return () => controller.abort();
   }, [initialProbeOnMount]);
+
+  const fetchSessionsList = React.useCallback(
+    async (signal?: AbortSignal): Promise<SessionListItem[] | null> => {
+      const res = await fetch("/api/sessions", { method: "GET", signal });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const payload = (await res.json()) as { sessions: SessionListItem[] };
+      return signal?.aborted ? null : payload.sessions;
+    },
+    []
+  );
+
+  const refreshSessions = React.useCallback(
+    async (signal?: AbortSignal) => {
+      setIsLoadingSessions(true);
+      setSessionsError(null);
+      try {
+        const next = await fetchSessionsList(signal);
+        if (next) {
+          setSessions(next);
+        }
+      } catch {
+        if (!signal?.aborted) {
+          setSessionsError("Tidak dapat memuat daftar sesi saat ini.");
+        }
+      } finally {
+        if (!signal?.aborted) {
+          setIsLoadingSessions(false);
+        }
+      }
+    },
+    [fetchSessionsList]
+  );
+
+  // Live-sync sidebar from server after stream settles (avoids racing ahead of optimistic APPLYING)
+  React.useEffect(() => {
+    if (
+      !enableLiveSessionSync ||
+      !stream.sessionId ||
+      !stream.status ||
+      stream.isStreaming
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    fetchSessionsList(controller.signal)
+      .then((next) => {
+        if (next) {
+          setSessions(next);
+          setSessionsError(null);
+        }
+      })
+      .catch(() => {
+        // Keep current sidebar list quietly on transient abort/network hiccup
+      });
+    return () => controller.abort();
+  }, [
+    enableLiveSessionSync,
+    fetchSessionsList,
+    stream.isStreaming,
+    stream.sessionId,
+    stream.status,
+  ]);
+
+  // Pure derived overlay: active session immediately moves into `Berjalan` & disables `Hapus`
+  // during APPLYING/VERIFYING/ROLLING_BACK/rollbackManual without waiting for a server round-trip!
+  const displayedSessions = React.useMemo<SessionListItem[]>(() => {
+    if (!stream.sessionId || !stream.status) return sessions;
+    const isMutatingNow =
+      isSessionDeletionBlocked({ status: stream.status }) ||
+      stream.pendingMutationAction === "rollback";
+    const isRunningNow =
+      stream.isStreaming ||
+      stream.pendingMutationAction !== null ||
+      deriveSidebarGroup({ status: stream.status }) === "running";
+    const liveGroup = isRunningNow
+      ? "running"
+      : deriveSidebarGroup({ status: stream.status });
+    const liveCanDelete = !isMutatingNow;
+    const liveHasActiveConfig =
+      stream.completedProposals.length > 0 ||
+      stream.status === "DONE" ||
+      stream.status === "DONE_WITH_WARNING";
+
+    const existingIdx = sessions.findIndex((s) => s.id === stream.sessionId);
+    if (existingIdx >= 0) {
+      return sessions.map((item, idx) =>
+        idx === existingIdx
+          ? {
+              ...item,
+              title: stream.sessionTitle ?? item.title,
+              status: stream.status ?? item.status,
+              group: liveGroup,
+              canDelete: liveCanDelete,
+              hasActiveConfig: liveHasActiveConfig,
+            }
+          : item
+      );
+    }
+
+    const synthetic: SessionListItem = {
+      id: stream.sessionId,
+      title: stream.sessionTitle ?? "Sesi Baru",
+      routerTarget: selectedRouter?.id ?? selectedRouterId,
+      status: stream.status,
+      group: liveGroup,
+      canDelete: liveCanDelete,
+      hasActiveConfig: liveHasActiveConfig,
+      updatedAt: "",
+    };
+    return [synthetic, ...sessions];
+  }, [
+    selectedRouter?.id,
+    selectedRouterId,
+    sessions,
+    stream.completedProposals.length,
+    stream.isStreaming,
+    stream.pendingMutationAction,
+    stream.sessionId,
+    stream.sessionTitle,
+    stream.status,
+  ]);
+
+  async function handleSelectSidebarSession(item: SessionListItem) {
+    if (stream.isStreaming) {
+      toast.info("Tunggu proses yang sedang berjalan selesai terlebih dahulu.");
+      return;
+    }
+    // Preserve unsaved composer/BAST draft when clicking the already-active session
+    if (item.id === stream.sessionId) {
+      return;
+    }
+    sessionSwitchAbortRef.current?.abort();
+    const controller = new AbortController();
+    sessionSwitchAbortRef.current = controller;
+
+    const routerTarget = await hydrateSession(item.id, controller.signal);
+    if (controller.signal.aborted) return;
+    if (!routerTarget) {
+      toast.error("Gagal memuat riwayat sesi. Coba lagi.");
+      return;
+    }
+    setSelectedRouterId(routerTarget);
+    setBrief("");
+    setTechnicianName("");
+    setBastSelectionOverride({ latestId: null, selectedId: null });
+    setArtifactOverride({ key: null });
+  }
+
+  async function handleRenameSidebarSession(
+    sessionId: string,
+    nextTitle: string
+  ): Promise<boolean> {
+    try {
+      const res = await fetch(`/api/sessions/${sessionId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: nextTitle }),
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        session?: SessionListItem;
+        error?: string;
+      };
+      if (!res.ok || !payload.session) {
+        toast.error(payload.error ?? "Gagal mengubah nama sesi.");
+        return false;
+      }
+      const updated = payload.session;
+      // Place renamed session at top to match server `updatedAt DESC` ordering
+      setSessions((prev) => [
+        updated,
+        ...prev.filter((item) => item.id !== sessionId),
+      ]);
+      if (stream.sessionId === sessionId) {
+        renameActiveSessionTitle(updated.title);
+      }
+      toast.success("Nama sesi diperbarui.");
+      return true;
+    } catch {
+      toast.error("Koneksi terputus saat mengubah nama sesi.");
+      return false;
+    }
+  }
+
+  async function handleDeleteSidebarSession(
+    sessionId: string
+  ): Promise<boolean> {
+    try {
+      const res = await fetch(`/api/sessions/${sessionId}`, {
+        method: "DELETE",
+      });
+      const payload = (await res.json().catch(() => ({}))) as {
+        deleted?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        toast.error(payload.error ?? "Gagal menghapus riwayat sesi.");
+        return false;
+      }
+      setSessions((prev) => prev.filter((item) => item.id !== sessionId));
+      if (stream.sessionId === sessionId) {
+        handleResetNewSession();
+      }
+      toast.success("Riwayat sesi dihapus.");
+      return true;
+    } catch {
+      toast.error("Koneksi terputus saat menghapus riwayat sesi.");
+      return false;
+    }
+  }
+
+  function closeLeftSidebar() {
+    setLeftSidebarOpen(false);
+    setSidebarSearchOpen(false);
+    setSidebarSearchQuery("");
+  }
+
+  function handleToggleLeftSidebar() {
+    if (leftSidebarOpen) {
+      closeLeftSidebar();
+    } else {
+      setLeftSidebarOpen(true);
+    }
+  }
+
+  function handleToggleHeaderSearch() {
+    if (!leftSidebarOpen) {
+      setLeftSidebarOpen(true);
+      setSidebarSearchOpen(true);
+      return;
+    }
+    if (sidebarSearchOpen) {
+      setSidebarSearchOpen(false);
+      setSidebarSearchQuery("");
+    } else {
+      setSidebarSearchOpen(true);
+    }
+  }
 
   async function refreshRouters() {
     setIsCheckingRouters(true);
@@ -560,23 +822,44 @@ export function WorkspaceShell({
               </span>
             </div>
 
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={() => setLeftSidebarOpen((v) => !v)}
-              aria-label={
-                leftSidebarOpen ? "Tutup sidebar sesi" : "Buka sidebar sesi"
-              }
-              title={leftSidebarOpen ? "Tutup sidebar" : "Buka sidebar"}
-              className="h-7 w-7 rounded-[6px] text-muted-ink"
-            >
-              <SidebarSimple
-                weight="bold"
-                className="h-4 w-4"
-                aria-hidden="true"
-              />
-            </Button>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={handleToggleLeftSidebar}
+                aria-label={
+                  leftSidebarOpen ? "Tutup sidebar sesi" : "Buka sidebar sesi"
+                }
+                title={leftSidebarOpen ? "Tutup sidebar" : "Buka sidebar"}
+                className="h-9 w-9 rounded-[6px] text-muted-ink"
+              >
+                <SidebarSimple
+                  weight="bold"
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={handleToggleHeaderSearch}
+                aria-label="Cari sesi"
+                aria-pressed={sidebarSearchOpen && leftSidebarOpen}
+                title="Cari judul sesi"
+                className={cn(
+                  "h-9 w-9 rounded-[6px] text-muted-ink",
+                  sidebarSearchOpen && leftSidebarOpen && "bg-subtle text-ink"
+                )}
+              >
+                <MagnifyingGlass
+                  weight="bold"
+                  className="h-4 w-4"
+                  aria-hidden="true"
+                />
+              </Button>
+            </div>
           </div>
 
           <div className="flex min-w-0 flex-1 items-center justify-between gap-4 px-4 sm:px-5">
@@ -636,8 +919,24 @@ export function WorkspaceShell({
           <SessionSidebar
             open={leftSidebarOpen}
             userName={user.name}
+            sessions={displayedSessions}
+            activeSessionId={stream.sessionId}
+            isLoadingSessions={isLoadingSessions}
+            sessionsError={sessionsError}
+            searchOpen={sidebarSearchOpen}
+            searchQuery={sidebarSearchQuery}
+            onSearchQueryChange={setSidebarSearchQuery}
+            onCloseSearch={() => setSidebarSearchOpen(false)}
+            onSelectSession={(item) => {
+              void handleSelectSidebarSession(item);
+            }}
+            onRenameSession={handleRenameSidebarSession}
+            onDeleteSession={handleDeleteSidebarSession}
+            onRetryLoadSessions={() => {
+              void refreshSessions();
+            }}
             onNewSession={handleResetNewSession}
-            onCloseMobile={() => setLeftSidebarOpen(false)}
+            onCloseMobile={closeLeftSidebar}
           />
 
           {/* Main Center Canvas */}

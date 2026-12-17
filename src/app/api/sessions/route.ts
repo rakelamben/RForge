@@ -5,11 +5,26 @@ import { getRouterProfile } from "@/lib/router/registry";
 import { createLlmGateway, isGeminiConfigured } from "@/lib/llm/factory";
 import { CreateSessionRequestSchema } from "@/lib/agent/schemas";
 import { checkSessionRateLimit } from "@/lib/agent/rate-limit";
-import { DrizzleSessionStore } from "@/lib/agent/session-store";
+import {
+  DrizzleSessionStore,
+  toSessionListItem,
+} from "@/lib/agent/session-store";
 import { createSseResponse, parseJsonRequestBody } from "@/lib/agent/sse";
 import { runInspectAndDecide } from "@/lib/agent/orchestrator";
 
 export const maxDuration = 60;
+
+export async function GET(request: Request) {
+  const { session, response } = await requireApiSession(request);
+  if (response) return response;
+
+  const store = new DrizzleSessionStore();
+  const records = await store.listSessionsForUser(session.user.id);
+  const now = new Date();
+  return NextResponse.json({
+    sessions: records.map((record) => toSessionListItem(record, now)),
+  });
+}
 
 export async function POST(request: Request) {
   const { session, response } = await requireApiSession(request);

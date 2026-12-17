@@ -4,7 +4,14 @@ import type {
   AgentSessionStatus,
   ChangeProposalStatus,
 } from "@/db/schema";
-import type { RouterFacts } from "./schemas";
+import {
+  deriveSidebarGroup,
+  IN_FLIGHT_MUTATION_STATUSES,
+  type RouterFacts,
+  type SidebarOperationalGroup,
+} from "./schemas";
+
+export { deriveSidebarGroup, type SidebarOperationalGroup };
 
 export const PROPOSAL_APPROVAL_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const READ_RUN_LEASE_TTL_MS = 60 * 1000; // 60 seconds (matches maxDuration=60)
@@ -23,50 +30,7 @@ export const ACTIVE_PROPOSAL_STATUSES: ReadonlySet<ChangeProposalStatus> =
   ]);
 
 export const MUTATION_PROPOSAL_STATUSES: ReadonlySet<ChangeProposalStatus> =
-  new Set(["APPLYING", "VERIFYING", "ROLLING_BACK"]);
-
-export type SidebarOperationalGroup = "running" | "needs_action" | "history";
-
-/**
- * Deterministic 3-group Sidebar mapping covering ALL 17 statuses + run leases
- * so zero statuses can ever fall through the cracks.
- */
-export function deriveSidebarGroup(params: {
-  status: AgentSessionStatus;
-  activeRunKind?: ActiveRunKind | null;
-  activeRunExpiresAt?: Date | null;
-  now?: Date;
-}): SidebarOperationalGroup {
-  const now = params.now ?? new Date();
-  const hasLiveRun =
-    Boolean(params.activeRunKind) &&
-    Boolean(params.activeRunExpiresAt) &&
-    (params.activeRunExpiresAt as Date).getTime() > now.getTime();
-
-  if (
-    hasLiveRun ||
-    params.status === "CREATED" ||
-    params.status === "INSPECTING" ||
-    params.status === "PLANNING" ||
-    params.status === "VALIDATING" ||
-    params.status === "APPLYING" ||
-    params.status === "VERIFYING" ||
-    params.status === "ROLLING_BACK"
-  ) {
-    return "running";
-  }
-
-  if (
-    params.status === "AWAIT_CLARIFY" ||
-    params.status === "AWAIT_APPROVAL" ||
-    params.status === "DONE_WITH_WARNING" ||
-    params.status === "STALE"
-  ) {
-    return "needs_action";
-  }
-
-  return "history";
-}
+  new Set(IN_FLIGHT_MUTATION_STATUSES);
 
 export function isRunLeaseActive(
   runKind: ActiveRunKind | null | undefined,

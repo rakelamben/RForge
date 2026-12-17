@@ -600,3 +600,97 @@ export type SseEventPayloadMap = {
     message: string;
   };
 };
+
+// === 6. Session Sidebar Contracts ===
+
+export const RenameSessionRequestSchema = z
+  .object({
+    title: z
+      .string()
+      .trim()
+      .min(1, "Judul sesi tidak boleh kosong.")
+      .max(80, "Judul sesi maksimal 80 karakter."),
+  })
+  .strict();
+
+export const IN_FLIGHT_MUTATION_STATUSES = [
+  "APPLYING",
+  "VERIFYING",
+  "ROLLING_BACK",
+] as const;
+
+export type SidebarOperationalGroup = "running" | "needs_action" | "history";
+
+export interface SessionRunSnapshot {
+  status: AgentSessionStatus;
+  activeRunKind?: ActiveRunKind | null;
+  activeRunExpiresAt?: Date | null;
+  now?: Date;
+}
+
+export interface SessionListItem {
+  id: string;
+  title: string;
+  routerTarget: RouterTargetId;
+  status: AgentSessionStatus;
+  group: SidebarOperationalGroup;
+  canDelete: boolean;
+  /** True when the session still has applied configuration active on the router (including multi-BAST). */
+  hasActiveConfig?: boolean;
+  updatedAt: string;
+}
+
+/**
+ * Deterministic 3-group Sidebar mapping covering ALL 17 statuses + run leases
+ * so zero statuses can ever fall through the cracks. Safe for both client and server.
+ */
+export function deriveSidebarGroup(
+  params: SessionRunSnapshot
+): SidebarOperationalGroup {
+  const now = params.now ?? new Date();
+  const hasLiveRun =
+    Boolean(params.activeRunKind) &&
+    Boolean(params.activeRunExpiresAt) &&
+    (params.activeRunExpiresAt as Date).getTime() > now.getTime();
+
+  if (
+    hasLiveRun ||
+    params.status === "CREATED" ||
+    params.status === "INSPECTING" ||
+    params.status === "PLANNING" ||
+    params.status === "VALIDATING" ||
+    params.status === "APPLYING" ||
+    params.status === "VERIFYING" ||
+    params.status === "ROLLING_BACK"
+  ) {
+    return "running";
+  }
+
+  if (
+    params.status === "AWAIT_CLARIFY" ||
+    params.status === "AWAIT_APPROVAL" ||
+    params.status === "DONE_WITH_WARNING" ||
+    params.status === "STALE"
+  ) {
+    return "needs_action";
+  }
+
+  return "history";
+}
+
+export function isSessionDeletionBlocked(params: SessionRunSnapshot): boolean {
+  if (
+    (IN_FLIGHT_MUTATION_STATUSES as readonly string[]).includes(params.status)
+  ) {
+    return true;
+  }
+  const now = params.now ?? new Date();
+  if (
+    params.activeRunKind === "MUTATION" &&
+    params.activeRunExpiresAt &&
+    params.activeRunExpiresAt.getTime() > now.getTime()
+  ) {
+    return true;
+  }
+  return false;
+}

@@ -201,6 +201,7 @@ type SseAction =
 type Action =
   | { type: "RESET" }
   | { type: "HYDRATE_SESSION"; state: AgentStreamState }
+  | { type: "RENAME_ACTIVE_SESSION"; title: string }
   | {
       type: "START_REQUEST";
       userText?: string;
@@ -616,6 +617,12 @@ function reducer(state: AgentStreamState, action: Action): AgentStreamState {
 
     case "HYDRATE_SESSION":
       return action.state;
+
+    case "RENAME_ACTIVE_SESSION":
+      return {
+        ...state,
+        sessionTitle: action.title,
+      };
 
     case "START_REQUEST": {
       const nextFeed: FeedEntry[] = [...state.feed];
@@ -1137,6 +1144,10 @@ export function useAgentSessionStream() {
     dispatch({ type: "RESET" });
   }, []);
 
+  const renameActiveSessionTitle = React.useCallback((title: string) => {
+    dispatch({ type: "RENAME_ACTIVE_SESSION", title });
+  }, []);
+
   const hydrateSession = React.useCallback(
     async (
       sessionId: string,
@@ -1586,6 +1597,7 @@ export function useAgentSessionStream() {
   return {
     state,
     hydrateSession,
+    renameActiveSessionTitle,
     startSession,
     sendReply,
     cancelProposal,

@@ -1486,4 +1486,340 @@ describe("Ticket 02: Workspace Empty State (Frame 2)", () => {
     });
     expect(screen.getByText("Terverifikasi")).toBeInTheDocument();
   });
+
+  it("renders Ticket 07 live 3-group SessionSidebar, filters via header Search, loads clicked session, renames, and enforces NetOps delete guardrail", async () => {
+    const sRunningId = "33333333-3333-4333-8333-333333333331";
+    const sNeedsId = "33333333-3333-4333-8333-333333333332";
+    const sDoneId = "33333333-3333-4333-8333-333333333333";
+
+    const initialSessions = [
+      {
+        id: sRunningId,
+        title: "Apply Kantor Cabang",
+        routerTarget: "chr-local" as const,
+        status: "APPLYING" as const,
+        group: "running" as const,
+        canDelete: false,
+        updatedAt: "2026-12-17T10:05:00Z",
+      },
+      {
+        id: sNeedsId,
+        title: "Review Subnet Kafe",
+        routerTarget: "chr-local" as const,
+        status: "AWAIT_APPROVAL" as const,
+        group: "needs_action" as const,
+        canDelete: true,
+        updatedAt: "2026-12-17T10:03:00Z",
+      },
+      {
+        id: sDoneId,
+        title: "Setup Kos 12 Kamar",
+        routerTarget: "chr-local" as const,
+        status: "DONE" as const,
+        group: "history" as const,
+        canDelete: true,
+        updatedAt: "2026-12-17T10:00:00Z",
+      },
+    ];
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      // 1. Click "Setup Kos 12 Kamar" -> GET /api/sessions/<sDoneId>
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            session: {
+              id: sDoneId,
+              title: "Setup Kos 12 Kamar",
+              routerTarget: "chr-local",
+              status: "DONE",
+              brief: "Setup kos",
+              revisionCount: 0,
+              activeProposal: null,
+              messages: [
+                {
+                  id: "m-1",
+                  role: "user",
+                  kind: "user",
+                  payload: { text: "Setup kos 12 kamar lengkap" },
+                  proposalId: null,
+                  createdAt: "2026-12-17T10:00:00Z",
+                },
+              ],
+            },
+            proposals: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      // 2. Rename "Setup Kos 12 Kamar" -> PATCH /api/sessions/<sDoneId>
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            session: {
+              ...initialSessions[2],
+              title: "Kos Melati 12 Kamar",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      // 3. Delete active session -> DELETE /api/sessions/<sDoneId>
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ deleted: true, id: sDoneId }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        initialSessions={initialSessions}
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    // 3 conditional groups rendered
+    expect(screen.getAllByText("Berjalan").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Perlu tindakan").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Riwayat").length).toBeGreaterThan(0);
+
+    // Top Header Search filters sidebar sessions live & shows empty state on no match
+    fireEvent.click(screen.getByRole("button", { name: /Cari sesi/i }));
+    const searchInputs = screen.getAllByLabelText(/Cari judul sesi/i);
+    fireEvent.change(searchInputs[0], { target: { value: "Kafe" } });
+    expect(screen.getAllByText("Review Subnet Kafe").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Setup Kos 12 Kamar")).not.toBeInTheDocument();
+
+    fireEvent.change(searchInputs[0], { target: { value: "TidakAdaSamaSekali" } });
+    expect(
+      screen.getAllByText(/Tidak ada sesi yang cocok/i).length
+    ).toBeGreaterThan(0);
+
+    fireEvent.change(searchInputs[0], { target: { value: "" } });
+
+    // Clicking a session row hydrates full session via GET /api/sessions/[id]
+    const kosButtons = screen.getAllByRole("button", {
+      name: "Setup Kos 12 Kamar",
+    });
+    fireEvent.click(kosButtons[0]);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Setup kos 12 kamar lengkap")
+      ).toBeInTheDocument();
+    });
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      1,
+      `/api/sessions/${sDoneId}`,
+      expect.objectContaining({ method: "GET" })
+    );
+
+    // Open hover menu on active DONE session -> Rename -> updates sidebar + header breadcrumb
+    const actionTriggers = screen.getAllByRole("button", {
+      name: /Aksi untuk sesi Setup Kos 12 Kamar/i,
+    });
+    fireEvent.keyDown(actionTriggers[0], { key: "Enter" });
+
+    const renameItem = await screen.findByRole("menuitem", {
+      name: /Ubah nama/i,
+    });
+    fireEvent.click(renameItem);
+
+    const renameInput = await screen.findByLabelText(/^Judul sesi$/i);
+    fireEvent.change(renameInput, { target: { value: "Kos Melati 12 Kamar" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Simpan$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText("Kos Melati 12 Kamar").length
+      ).toBeGreaterThan(0);
+    });
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      `/api/sessions/${sDoneId}`,
+      expect.objectContaining({ method: "PATCH" })
+    );
+
+    // Open hover menu on renamed active DONE session -> Hapus -> verify NetOps warning & confirm delete resets to /workspace
+    const renamedTriggers = screen.getAllByRole("button", {
+      name: /Aksi untuk sesi Kos Melati 12 Kamar/i,
+    });
+    fireEvent.keyDown(renamedTriggers[0], { key: "Enter" });
+
+    const deleteItem = await screen.findByRole("menuitem", {
+      name: /^Hapus$/i,
+    });
+    fireEvent.click(deleteItem);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Menghapus riwayat sesi/i)
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/konfigurasi yang sudah aktif di router/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Hapus Riwayat/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", {
+          name: /Konfigurasi MikroTik apa hari ini\?/i,
+        })
+      ).toBeInTheDocument();
+    });
+    // Active session deletion also clears `?session=` from URL
+    expect(window.location.search).toBe("");
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      3,
+      `/api/sessions/${sDoneId}`,
+      expect.objectContaining({ method: "DELETE" })
+    );
+    expect(screen.queryByText("Kos Melati 12 Kamar")).not.toBeInTheDocument();
+
+    // APPLYING session has disabled delete menu item
+    const applyingTriggers = screen.getAllByRole("button", {
+      name: /Aksi untuk sesi Apply Kantor Cabang/i,
+    });
+    fireEvent.keyDown(applyingTriggers[0], { key: "Enter" });
+    const disabledDelete = await screen.findByRole("menuitem", {
+      name: /Hapus \(sedang berjalan\)/i,
+    });
+    expect(disabledDelete).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("renders sidebar error + Muat ulang recovery, omits empty operational group headers, preserves draft on re-click, and deletes non-active session without closing active session", async () => {
+    const sActiveId = "44444444-4444-4444-8444-444444444441";
+    const sWarnId = "44444444-4444-4444-8444-444444444442";
+
+    vi.spyOn(globalThis, "fetch")
+      // 1. Click "Muat ulang" -> GET /api/sessions returns ONLY needs_action & history (0 running)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            sessions: [
+              {
+                id: sWarnId,
+                title: "Sesi Peringatan Ping",
+                routerTarget: "chr-local",
+                status: "DONE_WITH_WARNING",
+                group: "needs_action",
+                canDelete: true,
+                hasActiveConfig: true,
+                updatedAt: "2026-12-17T11:00:00Z",
+              },
+              {
+                id: sActiveId,
+                title: "Sesi Aktif Utama",
+                routerTarget: "chr-local",
+                status: "DONE",
+                group: "history",
+                canDelete: true,
+                hasActiveConfig: true,
+                updatedAt: "2026-12-17T10:00:00Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      // 2. Click "Sesi Aktif Utama" -> GET /api/sessions/<sActiveId>
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            session: {
+              id: sActiveId,
+              title: "Sesi Aktif Utama",
+              routerTarget: "chr-local",
+              status: "DONE",
+              brief: "Audit",
+              revisionCount: 0,
+              activeProposal: null,
+              messages: [
+                {
+                  id: "m-act",
+                  role: "user",
+                  kind: "user",
+                  payload: { text: "Pesan aktif utama" },
+                  proposalId: null,
+                  createdAt: "2026-12-17T10:00:00Z",
+                },
+              ],
+            },
+            proposals: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      // 3. Delete non-active DONE_WITH_WARNING session -> DELETE /api/sessions/<sWarnId>
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ deleted: true, id: sWarnId }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      );
+
+    render(
+      <WorkspaceShell
+        user={{ id: "u1", name: "demo_teknisi", email: "demo@rforge.dev" }}
+        initialRouters={MOCK_ROUTERS}
+        initialSessions={[]}
+        initialSessionsError="Tidak dapat memuat daftar sesi saat ini."
+        modelDisplayLabel="Gemini 3.8 Flash"
+      />
+    );
+
+    // Error state + Muat ulang button reachable when SSR fails
+    expect(
+      screen.getAllByText(/Gagal memuat riwayat sesi/i).length
+    ).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole("button", { name: /Muat ulang/i })[0]);
+
+    // Loaded: "Perlu tindakan" & "Riwayat" shown, while empty "Berjalan" header is omitted!
+    await waitFor(() => {
+      expect(screen.getAllByText("Perlu tindakan").length).toBeGreaterThan(0);
+    });
+    expect(screen.getAllByText("Riwayat").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Berjalan")).not.toBeInTheDocument();
+
+    // Open active session, type draft, re-click same active session -> draft MUST stay intact
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Sesi Aktif Utama" })[0]
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Pesan aktif utama")).toBeInTheDocument();
+    });
+    const composer = screen.getByRole("textbox", {
+      name: /Tulis kebutuhan jaringan/i,
+    }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "Draft belum dikirim" } });
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Sesi Aktif Utama" })[0]
+    );
+    expect(composer.value).toBe("Draft belum dikirim");
+
+    // Delete NON-ACTIVE DONE_WITH_WARNING session -> shows NetOps warning & keeps active session open!
+    const warnTrigger = screen.getAllByRole("button", {
+      name: /Aksi untuk sesi Sesi Peringatan Ping/i,
+    })[0];
+    fireEvent.keyDown(warnTrigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Hapus$/i }));
+    expect(
+      await screen.findByText(/konfigurasi yang sudah aktif di router/i)
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Hapus Riwayat/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText("Sesi Peringatan Ping")
+      ).not.toBeInTheDocument();
+    });
+    // Active session & unsaved draft remain untouched!
+    expect(screen.getByText("Pesan aktif utama")).toBeInTheDocument();
+    expect(composer.value).toBe("Draft belum dikirim");
+  });
 });
