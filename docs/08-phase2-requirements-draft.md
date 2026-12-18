@@ -54,6 +54,8 @@ Meningkatkan keandalan, kejujuran data, kecerdasan percakapan multi-turn, dan ca
 | **FR-P2-11** | **P1** | **Caching `routerFacts` untuk Pertanyaan Diskusi:** Gunakan `routerFacts` tersimpan pada sesi untuk pertanyaan konfirmasi/diskusi lanjutan (selama belum kedaluwarsa & tidak ada mutasi baru); hanya jalankan full re-inspect saat user meminta cek ulang/audit baru atau hendak `config_change`. | `BUG-16` | Pertanyaan diskusi beruntun pada 1 sesi tidak lagi memicu 3–4 panggilan REST berulang ke RouterOS. |
 | **FR-P2-12** | **P1** | **Pencegahan Sesi "Zombie `FAILED`" di Sidebar:** Tombol *Coba Lagi* pada kegagalan turn-1 me-reuse sesi gagal yang sama (atau menyembunyikan/membersihkan sesi `FAILED` kosong tanpa output AI dari daftar `Riwayat` utama). | `BUG-19` | Mencoba ulang 3× saat upstream error tidak lagi menghasilkan 3 sesi `FAILED` duplikat di sidebar. |
 | **FR-P2-13** | **P1** | **Observability Audit Log Error Ter-sanitasi:** Setiap `orchestrator_error` di `audit_logs.payload` wajib menyimpan metadata diagnostik aman (bebas kredensial/IP sensitif): `errorType`, `phase`, `httpStatus`, `attemptedModels`, dan ringkasan penyebab ter-sanitasi. | `BUG-20` | Setiap kegagalan di Neon dapat langsung ditelusuri akar penyebabnya tanpa menebak dari pesan generik. |
+| **FR-P2-16** | **P1** | **Role-Based Model Routing & Stable-First Fallback:** Pisahkan rantai model Gemini per peran via env (`GEMINI_MODELS_FAST` untuk `classifyTurn` & `planInspectCalls`, `GEMINI_MODELS_REASONING` untuk `decideOrPlan` & `revisePlan`) dengan model paling stabil di urutan #1 agar ~95% percakapan konsisten pada 1 model tanpa membuang 11–15 detik menunggu timeout, sembari tetap menjaga circuit breaker 60 detik dan fallback darurat bila model #1 down. | Diskusi Arsitektur LLM | Tugas ringan selesai dalam ~1–3 detik tanpa menggerus kuota model penalaran; fallback otomatis aktif saat model #1 gangguan dan gagal aman (*Forgiveness*, 0 mutasi) bila seluruh rantai down. |
+| **FR-P2-17** | **P1** | **Multi-Intent Turn Handling & Prefix Prompt Caching:** Ubah Turn Router agar mendukung pola **maksimal 1 *state-changing intent*** (`config_change`, `plan_revision`, `clarify_answer`, `cancel_proposal`) + **1 *bundled read/answer pass*** (menggabungkan pertanyaan penjelasan/diagnosa dalam 1 jawaban ringkas berbasis *cached `routerFacts`*) + field `unhandledHint` bila ada ≥ 2 *state-changing intent* yang saling bertabrakan agar tidak ada permintaan user yang hilang diam-diam. Jaga prefix statis system prompt selalu identik di awal untuk memanfaatkan *implicit prefix caching* Gemini API. | Riset Multi-Intent & Catatan Desain Turn Router | Pesan campuran (*aksi + 1–2 pertanyaan*) terjawab utuh dalam 1 giliran; pesan dengan 2+ *state-changing intent* yang bentrok mengeksekusi 1 intent teraman dan menampilkan `unhandledHint` secara transparan. |
 
 ---
 
@@ -62,7 +64,12 @@ Meningkatkan keandalan, kejujuran data, kecerdasan percakapan multi-turn, dan ca
 | ID | Prioritas | Requirement | Asal Temuan | Kriteria Penerimaan (Acceptance Criteria) |
 | --- | --- | --- | --- | --- |
 | **FR-P2-14** | **P1** | **Perbaikan Driver Legacy `/interface/wireless`:** Untuk perangkat `wifiDriver: "wireless"`, compiler membuat profil keamanan sementara di `/interface/wireless/security-profiles` (`wpa2-psk`, `comment: agent:<sessionId>`, dengan rollback rank sendiri) lalu mereferensikan nama profilnya di `security-profile` (bukan mengirim passphrase mentah). | `BUG-09` | Unit test & kompilasi `/interface/wireless` memakai nama profil yang valid dan membersihkan profil keamanan tersebut saat rollback. |
-| **FR-P2-15** | **P1** | **Operasi Edit Konfigurasi Eksisting (`add_bridge_port` dkk.):** Menambahkan intent terpisah untuk memodifikasi konfigurasi yang sudah ada secara aman (dimulai dari `add_bridge_port` untuk menambahkan port fisik ke bridge eksisting, lengkap dengan Validator, Diff Preview, Verifier, dan Rollback). | `FEAT-P2-01` | Teknisi dapat meminta *"tambahkan ether4 ke bridge-kelompok2"* (jika `ether4` memang ada & kosong) dan mengeksekusinya via HITL + Rollback. |
+| **FR-P2-15** | **P1 (2A)** | **Edit Konfigurasi Eksisting — Bridge & Bandwidth:** Menambahkan 4 intent terkelola dengan Validator, Diff Preview, Verifier, & Rollback: `add_bridge_port`, `remove_bridge_port` (`/interface/bridge/port`, larang `protectedInterfaces`), `update_simple_queue`, dan `remove_simple_queue` (`/queue/simple`, dengan snapshot `previousState`). | `FEAT-P2-01` & Diskusi Fitur | Teknisi dapat menambah/melepas port pada bridge eksisting serta mengubah/mencabut limit bandwidth yang sudah berjalan via HITL + Rollback penuh. |
+| **FR-P2-18** | **P1 (2A)** | **Troubleshooting Read-Only Inti (0 HITL):** Menambahkan 3 read tool baru di allowlist & `RouterClient` (real + in-memory + sanitizer): `get_dhcp_leases` (`/ip/dhcp-server/lease`), `get_routes` (`/ip/route`), dan `get_router_logs` (`/log`, maks 30–50 baris terakhir dengan sanitasi anti-prompt-injection). | Diskusi Fitur Phase 2A | Agen dapat mendiagnosis klien aktif/DHCP penuh, default gateway `0.0.0.0/0` unreachable, dan error/serangan login dari log RouterOS tanpa mutasi. |
+| **FR-P2-19** | **P1 (2A)** | **Security Hardening 1-Klik (`harden_ip_services`, HIGH RISK):** Menambahkan intent mutasi pada `/ip/service` untuk mematikan layanan tidak terenkripsi (`telnet`, `ftp`, `www`, `api` non-SSL) dan/atau membatasi `address` akses `winbox`/`ssh` ke subnet manajemen. **Pengaman mutlak:** dilarang keras mematikan `www-ssl` (port 443) + wajib simpan snapshot `previousState` untuk rollback. | Diskusi Fitur Phase 2A | Setelah audit mendeteksi `telnet`/`ftp` aktif, teknisi dapat meminta *"amankan layanan rawan"* → HITL HIGH RISK → layanan nonaktif + terverifikasi + pulih 100% saat rollback. |
+| **FR-P2-20** | **P2 (2B)** | **Setup VLAN pada 1 Port Fisik (`create_vlan_interface`):** Menambahkan intent mutasi `/interface/vlan` untuk membuat interface VLAN (mis. `vlan10`, `vlan20`) di atas 1 port fisik non-terproteksi (terintegrasi dengan IP, DHCP, isolasi, & rollback rank). | Diskusi Fitur Phase 2B (`BUG-01`) | Teknisi dapat memisahkan 2+ segmen pada 1 kabel menuju AP/switch managed di CHR/hAP secara valid dan dapat di-rollback. |
+| **FR-P2-21** | **P2 (2B)** | **Troubleshooting Lanjutan Read-Only (0 HITL):** Menambahkan `get_interface_stats` (`rx/tx-byte`, `link-downs` pada `/interface`) dan `run_traceroute` (`/tool/traceroute`, target & count tervalidasi ketat seperti `run_ping_check`). | Diskusi Fitur Phase 2B | Agen dapat mendeteksi kabel *flapping*/port macet dan melacak hop putus koneksi internet. |
+| **FR-P2-22** | **P2 (2B)** | **Blokir IP Klien Bermasalah (`block_client_ip`, HIGH RISK):** Menambahkan intent mutasi `/ip/firewall/filter` untuk memblokir sementara 1 IP klien bermasalah (`place-before`, anti-lockout subnet manajemen/WAN, + rollback). | Diskusi Fitur Phase 2B | Teknisi dapat memblokir 1 IP klien tertentu dengan HITL HIGH RISK dan mencabutnya kembali lewat rollback. |
 
 ---
 
@@ -70,19 +77,24 @@ Meningkatkan keandalan, kejujuran data, kecerdasan percakapan multi-turn, dan ca
 
 Bagian ini sengaja dibiarkan terbuka untuk menampung hasil pengecekan lanjutan serta tambahan tool & fitur dari pemilik proyek:
 
-- **[TBD-01] Daftar Tool / Intent Konfigurasi Tambahan:**
-  - *(Kandidat awal: `add_bridge_port`, `remove_bridge_port`, `update_simple_queue`, `disable_insecure_services` untuk telnet/ftp, `create_vlan` / VLAN trunking pada 1 port?)*
-- **[TBD-02] Fitur Troubleshooting Terpandu:**
-  - *(Kandidat awal: tool read-only tambahan seperti `/ip/route`, `/ip/dhcp-server/lease`, `/interface/monitor-traffic`, `/log`, `/tool/traceroute`?)*
-- **[TBD-03] Keputusan Desain Single-Intent vs Multi-Intent Turn Router:**
-  - Saat ini dicatat sebagai catatan desain (bukan bug): apakah Phase 2 tetap single-intent + catatan sopan untuk bagian pesan yang belum diproses, atau mendukung `deferredRequests`?
+- **[TBD-01] *(Draft Terisi → `FR-P2-15`, `FR-P2-19`, `FR-P2-20`, `FR-P2-22`)* Tool / Intent Mutasi Phase 2:**
+  - **Phase 2A:** `add_bridge_port`, `remove_bridge_port`, `update_simple_queue`, `remove_simple_queue`, `harden_ip_services`.
+  - **Phase 2B:** `create_vlan_interface`, `block_client_ip`.
+  - **Ditunda di luar Phase 2:** edit DHCP/firewall parsial kompleks (`F2.3`), firewall `chain=input` penuh (`F4.3`), billing Mikhmon, load balance 2 ISP, VPN/WireGuard, multi-router bulk.
+- **[TBD-02] *(Draft Terisi → `FR-P2-18`, `FR-P2-21`)* Tool Troubleshooting Read-Only Phase 2:**
+  - **Phase 2A:** `get_dhcp_leases`, `get_routes`, `get_router_logs`.
+  - **Phase 2B:** `get_interface_stats`, `run_traceroute`.
+- **[TBD-03] *(Terjawab → `FR-P2-17`)* Multi-Intent Turn Router:** Diputuskan memakai pola **maksimal 1 *state-changing intent* + *bundled read/answer pass* + `unhandledHint`** (tanpa parallel DAG mutasi RouterOS).
 - **[TBD-04] Penyesuaian UI/UX Tambahan (jika ditemukan saat pengecekan lanjutan):**
   - *(Akan ditambahkan setelah user selesai mengecek bagian lain aplikasi.)*
 
 ---
 
-## 4. Ringkasan Prioritas Sementara
+## 4. Ringkasan Gelombang Sementara *(Belum Final — Masih Terbuka untuk Diskusi)*
 
-- **P0 (Wajib di Gelombang 1 Phase 2 — Keselamatan, Grounding & Konteks):** `FR-P2-01`, `FR-P2-02`, `FR-P2-04`, `FR-P2-05`, `FR-P2-06`, `FR-P2-07`, `FR-P2-09`.
-- **P1 (Gelombang 2 Phase 2 — Kualitas UX, Observability, Hardware & Intent Edit):** `FR-P2-03`, `FR-P2-08`, `FR-P2-10`, `FR-P2-11`, `FR-P2-12`, `FR-P2-13`, `FR-P2-14`, `FR-P2-15`.
-- **TBD (Menunggu Masukan User):** `TBD-01` s/d `TBD-04` (tool baru, troubleshooting, dan fitur tambahan).
+- **Phase 2A — Gelombang Inti (Perbaikan Audit Neon + Troubleshooting, Edit & Hardening Utama):**
+  - **P0 (Keselamatan, Grounding & Konteks):** `FR-P2-01`, `FR-P2-02`, `FR-P2-04`, `FR-P2-05`, `FR-P2-06`, `FR-P2-07`, `FR-P2-09`.
+  - **P1 (Kualitas UX, Multi-Intent, Model Routing, Hardware & Tool 2A):** `FR-P2-03`, `FR-P2-08`, `FR-P2-10`, `FR-P2-11`, `FR-P2-12`, `FR-P2-13`, `FR-P2-14`, `FR-P2-15`, `FR-P2-16`, `FR-P2-17`, `FR-P2-18`, `FR-P2-19`.
+- **Phase 2B — Gelombang Lanjutan (Dikerjakan setelah 2A lulus uji live CHR):**
+  - **P2 (VLAN, Troubleshooting Lanjutan & Blokir Klien):** `FR-P2-20`, `FR-P2-21`, `FR-P2-22`.
+- **Masih Terbuka untuk Pembahasan User:** `TBD-04` (UI/UX tambahan dan area lain yang masih ingin dibahas sebelum finalisasi).
